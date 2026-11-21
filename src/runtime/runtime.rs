@@ -1,8 +1,6 @@
-use std::{future::Future, pin::pin, sync::Arc, task::{Context, Poll, Waker}, thread};
-use crate::{ThreadWaker, waker};
+use std::{future::Future, pin::pin, task::{Context, Poll, Waker}, thread};
+use crate::waker::waker::ThreadWaker;
 pub struct Runtime;
-
-
 
 impl Runtime{
     pub fn new()->Self{
@@ -11,7 +9,7 @@ impl Runtime{
 
     pub fn block_on<F: Future>(&self,future:F)->F::Output{
         let mut pinned_future =pin!(future);
-
+        
         let rawwaker =  ThreadWaker::create_raw_waker();
         let waker = unsafe{ Waker::from_raw(rawwaker) };
         let mut cx = Context::from_waker(&waker);

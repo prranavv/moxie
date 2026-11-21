@@ -1,27 +1,12 @@
-use std::{sync::Arc, task::{RawWaker, RawWakerVTable}, thread::{self, Thread}};
+use std::{sync::Arc, task::{RawWaker, RawWakerVTable}};
 
-pub struct ThreadWaker(pub Thread);
+use crate::waker::waker::ThreadWaker;
 
-static VTABLE: RawWakerVTable= RawWakerVTable::new(clone_waker, wake_waker, wake_by_ref_waker, drop_waker);
-
-impl ThreadWaker{
-    pub fn new()->Self{
-        let t = thread::current();
-        Self(t)
-    }
-
-    pub fn create_raw_waker()->RawWaker{
-        let thread_waker = ThreadWaker::new();
-        let data_pointer = Arc::new(thread_waker);
-        let raw_data_pointer = Arc::into_raw(data_pointer) as *const ();
-
-        RawWaker::new(raw_data_pointer, &VTABLE)
-    }
-}
+pub static VTABLE: RawWakerVTable= RawWakerVTable::new(clone_waker, wake_waker, wake_by_ref_waker, drop_waker);
 
 unsafe fn clone_waker(data: *const ())->RawWaker{
     let ptr = data.cast::<ThreadWaker>();
-
+    
     unsafe {
         Arc::increment_strong_count(ptr);
     }

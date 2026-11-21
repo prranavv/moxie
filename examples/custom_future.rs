@@ -1,5 +1,6 @@
 use std::{ sync::{Arc, Mutex}, task::Waker, thread::{sleep}, time::Duration};
-use moxie::Runtime;
+use moxie::runtime::runtime::Runtime;
+// use moxie::Runtime;
 
 fn main(){
     let rt =Runtime::new();
