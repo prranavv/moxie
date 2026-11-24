@@ -1,4 +1,3 @@
-use std::ops::{Deref, DerefMut};
 use std::sync::{Mutex, Weak};
 use std::pin::Pin;
 use std::task::{Context, Poll};
@@ -107,7 +106,7 @@ mod tests{
         }
     }
 
-    use std::{sync::{Arc, Mutex}, task::{Context, Poll, Waker}};
+    use std::{sync::{Arc, Barrier, Mutex}, task::{Context, Poll, Waker}, thread};
 
     use crate::{scheduler::scheduler::Scheduler, task::{id::Id, scheduling_state::ScheduleState, task::Task}, waker::waker::ThreadWaker};
 
@@ -175,5 +174,70 @@ mod tests{
         assert_eq!(result,Poll::Ready(()));
         let future =task.future.lock().unwrap().is_none();
         assert_eq!(future,true);
+    }
+
+    #[test]
+    fn test_notify_waiting_task(){
+        let (task,_scheduler) = create_task(1);   
+
+        let enqueue =task.notify();
+        assert_eq!(*task.state.lock().unwrap(),ScheduleState::Queued);
+        assert!(enqueue);
+
+        let enqueue = task.notify();
+        assert_eq!(*task.state.lock().unwrap(),ScheduleState::Queued);
+        assert!(!enqueue);
+    }
+
+    #[test]
+    fn test_notify_being_polled_task(){
+        let (task,_scheduler) = create_task(1);   
+        *task.state.lock().unwrap()=ScheduleState::BeingPolled;
+        let enqueue =task.notify();
+        assert_eq!(*task.state.lock().unwrap(),ScheduleState::Notified);
+        assert!(!enqueue);
+
+        let enqueue = task.notify();
+        assert_eq!(*task.state.lock().unwrap(),ScheduleState::Notified);
+        assert!(!enqueue);
+    }
+
+    #[test]
+    fn test_notify_completed_task(){
+        let (task,_scheduler) = create_task(1);   
+        *task.state.lock().unwrap()=ScheduleState::Completed;
+        let enqueue =task.notify();
+        assert_eq!(*task.state.lock().unwrap(),ScheduleState::Completed);
+        assert!(!enqueue);
+    }
+
+    #[test]
+    fn test_concurrent_notify(){
+        let (task,_scheduler) = create_task(1); 
+        let arc_task = Arc::new(task);
+        let arc_barrier = Arc::new(Barrier::new(8));
+
+        let mut handles =Vec::new();
+        for _ in 0..8{
+            let clone_task = arc_task.clone();
+            let clone_arc_barrier = arc_barrier.clone();
+            let handler = thread::spawn(move ||{
+                clone_arc_barrier.wait();
+                let result=clone_task.notify();
+                result
+            });
+            handles.push(handler);
+        }
+
+        let mut results = Vec::new();
+        for h in handles{
+            let r =h.join().unwrap();
+            results.push(r);
+        }
+
+        assert_eq!(*arc_task.state.lock().unwrap(),ScheduleState::Queued);
+    
+        let number_of_times_true=results.iter().filter(|&&x|x==true).count();
+        assert_eq!(number_of_times_true,1);
     }
 }

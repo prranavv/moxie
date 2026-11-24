@@ -1,6 +1,6 @@
 use std::{collections::{HashMap, VecDeque}, sync::{Arc, Mutex}};
 
-use crate::{scheduler::active_task_registry::ActiveTaskRegistry, task::{id::Id, task::Task}};
+use crate::{scheduler::active_task_registry::ActiveTaskRegistry, task::{task::Task}};
 
 pub struct SchedulerState{
     ready_queue:VecDeque<Arc<Task>>,
