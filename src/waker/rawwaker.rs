@@ -1,4 +1,4 @@
-use std::{future, sync::Arc, task::{RawWaker, RawWakerVTable}};
+use std::{sync::Arc, task::{RawWaker, RawWakerVTable}};
 
 use crate::waker::waker::ThreadWaker;
 
@@ -43,7 +43,7 @@ mod tests{
     use super::*;
     use std::sync::{Arc,Weak};
     use std::task::{RawWaker,Waker};
-use std::thread::spawn;
+    use std::thread::spawn;
 
     fn create_test_waker()->(Waker,Weak<ThreadWaker>){
         let arc = Arc::new(ThreadWaker::new());
