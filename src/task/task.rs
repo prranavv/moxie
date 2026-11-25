@@ -130,17 +130,18 @@ mod tests{
     struct ConcurrentPollFuture{
         poll_count: Arc<AtomicUsize>,
         entered: Arc<Barrier>,
-        release: Arc<Barrier>   
+        release: Arc<Barrier>,
+        poll_result:Poll<()>   
     }
 
     impl Future for ConcurrentPollFuture {
         type Output = ();
 
-        fn poll(self: std::pin::Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        fn poll(self: std::pin::Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
             self.poll_count.fetch_add(1, Ordering::SeqCst);
             self.entered.wait();
             self.release.wait();
-            Poll::Ready(())
+            self.poll_result
         }
     }
 
@@ -601,7 +602,8 @@ mod tests{
         let concurrent_poll_future = ConcurrentPollFuture{
             poll_count:poll_count.clone(),
             entered: entered_barrier.clone(),
-            release:release_barrier.clone()
+            release:release_barrier.clone(),
+            poll_result:Poll::Ready(())
         };
 
         let id =Id(1);
@@ -633,6 +635,54 @@ mod tests{
 
         assert_eq!(*arc_task.state.lock().unwrap(),ScheduleState::Completed);
         assert!(arc_task.future.lock().unwrap().is_none());
+
+        assert_eq!(poll_count.load(Ordering::SeqCst),1);
+    }
+
+    #[test]
+    fn test_cross_thread_wake_up(){
+        let poll_count = Arc::new(AtomicUsize::new(0));
+        let entered_barrier = Arc::new(Barrier::new(2));
+        let release_barrier = Arc::new(Barrier::new(2));
+        let concurrent_poll_future = ConcurrentPollFuture{
+            poll_count:poll_count.clone(),
+            entered: entered_barrier.clone(),
+            release:release_barrier.clone(),
+            poll_result:Poll::Pending
+        };
+
+        let id =Id(1);
+        let scheduler = Arc::new(Scheduler::new());
+        let weak_scheduler=Arc::downgrade(&scheduler);
+        let task = Task::new(concurrent_poll_future, id, weak_scheduler);
+
+        let arc_task = Arc::new(task);
+        let test_waker = TestTaskWaker{task: Arc::downgrade(&arc_task)};
+        let waker=Waker::from(Arc::new(test_waker));
+        let waker_1=waker.clone();
+
+        assert!(arc_task.notify());
+
+        let clone_arc_task = arc_task.clone();
+        let handle1= thread::spawn(move ||{
+            let mut cx = Context::from_waker(&waker_1);
+            clone_arc_task.poll_future(&mut cx)
+        });
+        entered_barrier.wait();
+
+        waker.wake_by_ref();
+
+        let mut cx = Context::from_waker(&waker);
+        let arc_result =arc_task.poll_future(&mut cx);
+
+        release_barrier.wait();
+
+        let result = handle1.join().unwrap();
+        assert_eq!(arc_result,TaskPollResult::Rejected);
+        assert_eq!(result,TaskPollResult::Requeue);
+
+        assert_eq!(*arc_task.state.lock().unwrap(),ScheduleState::Queued);
+        assert!(arc_task.future.lock().unwrap().is_some());
 
         assert_eq!(poll_count.load(Ordering::SeqCst),1);
     }
