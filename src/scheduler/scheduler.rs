@@ -56,7 +56,7 @@ impl Scheduler {
 #[cfg(test)]
 mod tests{
     use std::{sync::{Arc, Barrier}, thread};
-    use crate::{scheduler::{error::RegisterTaskError, scheduler::{Scheduler, SchedulerState}}, task::{id::Id, scheduling_state::ScheduleState, task::Task}};
+    use crate::{scheduler::{error::RegisterTaskError, scheduler::{Scheduler}}, task::{id::Id, scheduling_state::ScheduleState, task::Task}};
 
     async fn foo(){}
 
@@ -289,5 +289,35 @@ mod tests{
 
         let registerd_task2 = state.active_task_registry.get(&Id(2)).unwrap();
         assert!(Arc::ptr_eq(registerd_task2, &arc_task2));
+    }
+
+    #[test]
+    fn test_schedule_registered_task(){
+        let scheduler = Arc::new(Scheduler::new());
+        
+        let task = create_task(1,&scheduler);
+        let arc_task =Arc::new(task);   
+        assert_eq!(arc_task.state(),ScheduleState::Waiting);
+
+        let result =scheduler.register_task(arc_task.clone());
+        assert_eq!(result,Ok(()));
+
+        let result = scheduler.schedule_task(arc_task.clone());
+        assert!(result);
+        assert_eq!(arc_task.state(),ScheduleState::Queued);
+
+        let state=scheduler.state.lock().unwrap();
+
+        let ready_queue_count = state.ready_queue.len();
+        assert_eq!(ready_queue_count,1);
+
+        let registry_count = state.active_task_registry.len();
+        assert_eq!(registry_count,1);
+
+        let queued_task = &state.ready_queue.front().unwrap();
+        assert!(Arc::ptr_eq(queued_task, &arc_task));
+
+        let registry_task = state.active_task_registry.get(&arc_task.id()).unwrap();
+        assert!(Arc::ptr_eq(registry_task, &arc_task));
     }
 }
