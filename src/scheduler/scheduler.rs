@@ -1,6 +1,6 @@
 use std::{collections::{HashMap, VecDeque, hash_map::Entry}, sync::{Arc, Mutex}};
 
-use crate::{scheduler::{active_task_registry::ActiveTaskRegistry, error::RegisterTaskError}, task::task::Task};
+use crate::{scheduler::{active_task_registry::ActiveTaskRegistry, error::RegisterTaskError}, task::{scheduling_state::ScheduleState, task::Task}};
 
 pub struct SchedulerState{
     ready_queue:VecDeque<Arc<Task>>,
@@ -55,6 +55,23 @@ impl Scheduler {
     pub(crate) fn pop_task(&self)->Option<Arc<Task>>{
         let mut state = self.state.lock().unwrap();
         state.ready_queue.pop_front()
+    }
+
+    pub(crate) fn remove_completed_task(&self,task:&Arc<Task>)->bool{
+        let mut state = self.state.lock().unwrap();
+
+        let t=match state.active_task_registry.get(&task.id()){
+            Some(val)=>val,
+            None=>return false,
+        };
+        if !Arc::ptr_eq(t, task){
+            return false;
+        };
+        if t.state()!=ScheduleState::Completed{
+            return false
+        };
+        state.active_task_registry.remove(&task.id());
+        true
     }
 }
 
