@@ -150,6 +150,17 @@ mod tests{
         }
     }
 
+    struct WakeAndCompleteFuture;
+
+    impl Future for WakeAndCompleteFuture{
+        type Output = ();
+
+        fn poll(self: std::pin::Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+            cx.waker().wake_by_ref();
+            Poll::Ready(())
+        }
+    }
+
     #[derive(Debug)]
     struct SelfWakingEvent{
         ready:bool,
@@ -379,6 +390,29 @@ mod tests{
 
         let result = arc_task.poll_future(&mut cx);
         assert_eq!(result,TaskPollResult::Rejected)
+    }
+
+    #[test]
+    fn test_wake_during_polling_and_complete(){
+        let wake_and_complete = WakeAndCompleteFuture{};
+        let id =Id(1);
+        let scheduler = Arc::new(Scheduler::new());
+        let weak_scheduler=Arc::downgrade(&scheduler);
+        let task = Task::new(wake_and_complete, id, weak_scheduler);
+
+        let arc_task = Arc::new(task);
+        let test_waker = TestTaskWaker{task: Arc::downgrade(&arc_task)};
+        let waker=Waker::from(Arc::new(test_waker));
+
+        let mut cx = Context::from_waker(&waker);
+
+        assert!(arc_task.notify());
+
+        let result = arc_task.poll_future(&mut cx);
+        assert_eq!(result,TaskPollResult::Completed);
+
+        assert_eq!(*arc_task.state.lock().unwrap(),ScheduleState::Completed);
+        assert!(arc_task.future.lock().unwrap().is_none());
     }
     
     #[test]
