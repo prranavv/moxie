@@ -2,7 +2,7 @@ use std::{sync::Arc, task::{RawWaker}, thread::{self, Thread}};
 
 use crate::rawwaker::VTABLE;
 
-pub struct ThreadWaker(pub Thread);
+pub(crate) struct ThreadWaker(pub Thread);
 
 impl ThreadWaker{
     pub(crate) fn new()->Self{

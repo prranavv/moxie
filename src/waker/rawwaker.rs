@@ -2,7 +2,7 @@ use std::{sync::Arc, task::{RawWaker, RawWakerVTable}};
 
 use crate::waker::waker::ThreadWaker;
 
-pub static VTABLE: RawWakerVTable= RawWakerVTable::new(clone_waker, wake_waker, wake_by_ref_waker, drop_waker);
+pub(crate) static VTABLE: RawWakerVTable= RawWakerVTable::new(clone_waker, wake_waker, wake_by_ref_waker, drop_waker);
 
 unsafe fn clone_waker(data: *const ())->RawWaker{
     let ptr = data.cast::<ThreadWaker>();

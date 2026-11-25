@@ -1,5 +1,5 @@
 #[derive(Debug,PartialEq)]
-pub enum TaskPollResult{
+pub(crate) enum TaskPollResult{
     Rejected,
     Completed,
     Waiting,

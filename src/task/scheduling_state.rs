@@ -1,5 +1,5 @@
 #[derive(Debug,PartialEq,Clone, Copy)]
-pub enum ScheduleState{
+pub(crate) enum ScheduleState{
     Waiting,
     Queued,
     BeingPolled,
