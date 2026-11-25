@@ -55,8 +55,8 @@ impl Scheduler {
 
 #[cfg(test)]
 mod tests{
-    use std::{sync::{Arc, Barrier}, thread};
-    use crate::{scheduler::{error::RegisterTaskError, scheduler::{Scheduler}}, task::{id::Id, scheduling_state::ScheduleState, task::Task}};
+    use std::{future::poll_fn, sync::{Arc, Barrier, Weak}, task::{Context, Poll, Wake, Waker}, thread, vec};
+    use crate::{scheduler::{error::RegisterTaskError, scheduler::Scheduler}, task::{id::Id, poll::TaskPollResult, scheduling_state::ScheduleState, task::Task}};
 
     async fn foo(){}
 
@@ -319,5 +319,441 @@ mod tests{
 
         let registry_task = state.active_task_registry.get(&arc_task.id()).unwrap();
         assert!(Arc::ptr_eq(registry_task, &arc_task));
+    }
+
+    #[test]
+    fn test_schedule_unregistered_task(){
+        let scheduler = Arc::new(Scheduler::new());
+        
+        let task = create_task(1,&scheduler);
+        let arc_task =Arc::new(task);   
+        assert_eq!(arc_task.state(),ScheduleState::Waiting);
+
+        let result = scheduler.schedule_task(arc_task.clone());
+        assert!(!result);
+
+        let state = scheduler.state.lock().unwrap();
+
+        let ready_queue_length = state.ready_queue.len();
+        assert_eq!(ready_queue_length,0);
+
+        let registry_length = state.active_task_registry.len();
+        assert_eq!(registry_length,0);
+
+        assert_eq!(arc_task.state(),ScheduleState::Waiting);
+    }
+
+    #[test]
+    fn test_schedule_different_allocation_same_id(){
+        let scheduler = Arc::new(Scheduler::new());
+        let task1= create_task(1,&scheduler);   
+        let arc_task1 = Arc::new(task1);
+
+        let task2= create_task(1,&scheduler);   
+        let arc_task2 = Arc::new(task2);
+
+        assert_eq!(arc_task1.id(),arc_task2.id());
+
+        assert!(!Arc::ptr_eq(&arc_task1, &arc_task2));
+
+        let result =scheduler.register_task(arc_task1.clone());
+        assert_eq!(result,Ok(()));
+
+        let result = scheduler.schedule_task(arc_task2.clone());
+        assert!(!result);
+
+        let state = scheduler.state.lock().unwrap();
+
+        assert!(state.ready_queue.is_empty());
+
+        let registry_length = state.active_task_registry.len();
+        assert_eq!(registry_length,1);
+
+        assert_eq!(arc_task1.state(),ScheduleState::Waiting);
+        assert_eq!(arc_task2.state(),ScheduleState::Waiting);
+
+        let registered_task = state.active_task_registry.get(&Id(1)).unwrap();
+        assert!(Arc::ptr_eq(registered_task, &arc_task1))
+    }
+
+    #[test]
+    fn test_schedule_same_task_multiple_times(){
+        let scheduler = Arc::new(Scheduler::new());
+        
+        let task = create_task(1,&scheduler);
+        let arc_task =Arc::new(task);   
+        assert_eq!(arc_task.state(),ScheduleState::Waiting);
+
+        let result =scheduler.register_task(arc_task.clone());
+        assert_eq!(result,Ok(()));
+
+        let result = scheduler.schedule_task(arc_task.clone());
+        assert!(result);
+
+        let result = scheduler.schedule_task(arc_task.clone());
+        assert!(!result);
+
+        let result = scheduler.schedule_task(arc_task.clone());
+        assert!(!result);
+
+        assert_eq!(arc_task.state(),ScheduleState::Queued);
+
+        let state = scheduler.state.lock().unwrap();
+
+        let ready_queue_length = state.ready_queue.len();
+        assert_eq!(ready_queue_length,1);
+
+        let registry_length = state.active_task_registry.len();
+        assert_eq!(registry_length,1);
+
+        let queued_task = state.ready_queue.front().unwrap();
+
+        assert!(Arc::ptr_eq(queued_task, &arc_task));
+
+        let registered_task = state.active_task_registry.get(&Id(1)).unwrap();
+        assert!(Arc::ptr_eq(registered_task, &arc_task))
+    }
+
+    #[test]
+    fn test_schedule_multiple_tasks_fifo(){
+        let scheduler = Arc::new(Scheduler::new());
+
+        let task1= create_task(1,&scheduler);   
+        let arc_task1 = Arc::new(task1);
+
+        let task2= create_task(2,&scheduler);   
+        let arc_task2 = Arc::new(task2);
+
+        let task3= create_task(3,&scheduler);   
+        let arc_task3 = Arc::new(task3);
+
+        let result =scheduler.register_task(arc_task1.clone());
+        assert_eq!(result,Ok(()));
+
+        let result =scheduler.register_task(arc_task2.clone());
+        assert_eq!(result,Ok(()));
+
+        let result =scheduler.register_task(arc_task3.clone());
+        assert_eq!(result,Ok(()));
+
+        let result = scheduler.schedule_task(arc_task3.clone());
+        assert!(result);
+
+        let result = scheduler.schedule_task(arc_task1.clone());
+        assert!(result);
+
+        let result = scheduler.schedule_task(arc_task2.clone());
+        assert!(result);
+        
+        assert_eq!(arc_task1.state(),ScheduleState::Queued);
+        assert_eq!(arc_task2.state(),ScheduleState::Queued);
+        assert_eq!(arc_task3.state(),ScheduleState::Queued);
+
+        let state = scheduler.state.lock().unwrap();
+
+        let ready_queue_length = state.ready_queue.len();
+        assert_eq!(ready_queue_length,3);
+
+        let registry_length = state.active_task_registry.len();
+        assert_eq!(registry_length,3);
+
+        let index_0 = &state.ready_queue[0];
+        let index_1 = &state.ready_queue[1];
+        let index_2 = &state.ready_queue[2];
+
+        assert!(Arc::ptr_eq(index_0, &arc_task3));
+        assert!(Arc::ptr_eq(index_1, &arc_task1));
+        assert!(Arc::ptr_eq(index_2, &arc_task2));
+
+        let registered_task1 = state.active_task_registry.get(&Id(1)).unwrap();
+        assert!(Arc::ptr_eq(registered_task1, &arc_task1));
+
+        let registered_task2 = state.active_task_registry.get(&Id(2)).unwrap();
+        assert!(Arc::ptr_eq(registered_task2, &arc_task2));
+
+        let registered_task3 = state.active_task_registry.get(&Id(3)).unwrap();
+        assert!(Arc::ptr_eq(registered_task3, &arc_task3))
+    }
+
+    #[test]
+    fn test_schedule_completed_task(){
+        let scheduler = Arc::new(Scheduler::new());
+
+        let task1= create_task(1,&scheduler);   
+        let arc_task1 = Arc::new(task1);
+
+        let result =scheduler.register_task(arc_task1.clone());
+        assert_eq!(result,Ok(()));
+
+        let result = scheduler.schedule_task(arc_task1.clone());
+        assert!(result);
+
+        let mut state = scheduler.state.lock().unwrap();
+        let popped=state.ready_queue.pop_front().unwrap();
+        assert!(Arc::ptr_eq(&popped, &arc_task1));
+
+        drop(state);
+
+        let waker = Waker::noop();
+        let mut cx= Context::from_waker(waker);
+
+        let result=arc_task1.poll_future(&mut cx);
+        assert_eq!(result,TaskPollResult::Completed);
+
+        assert_eq!(arc_task1.state(),ScheduleState::Completed);
+
+        let result = scheduler.schedule_task(arc_task1.clone());
+        assert!(!result);
+        assert_eq!(arc_task1.state(),ScheduleState::Completed);
+
+        let state = scheduler.state.lock().unwrap();
+
+        assert!(state.ready_queue.is_empty());
+        assert_eq!(state.active_task_registry.len(),1);
+
+        let registered_task1 = state.active_task_registry.get(&Id(1)).unwrap();
+        assert!(Arc::ptr_eq(registered_task1, &arc_task1));
+    }
+
+    fn bar(cx:&mut Context<'_>)->Poll<()>{
+        cx.waker().wake_by_ref();
+        Poll::Pending
+    }
+
+    struct TestSchedulerWaker {
+        scheduler: Weak<Scheduler>,
+        task: Weak<Task>,
+    }
+
+    impl Wake for TestSchedulerWaker {
+        fn wake(self: Arc<Self>) {
+            let task =self.task.upgrade().unwrap();
+            assert_eq!(task.state(),ScheduleState::BeingPolled);
+            let scheduler =self.scheduler.upgrade().unwrap();
+            let result=scheduler.schedule_task(task.clone());
+            assert!(!result);
+            assert_eq!(task.state(),ScheduleState::Notified);
+
+            let state = scheduler.state.lock().unwrap();
+            assert!(state.ready_queue.is_empty())
+        }
+    }
+
+    #[test]
+    fn test_schedule_task_during_polling(){
+        let result=poll_fn(bar);
+
+        let scheduler = Arc::new(Scheduler::new());
+        let weak = Arc::downgrade(&scheduler);
+        
+        let task =Task::new(result, Id(1), weak.clone());
+        let arc_task1 = Arc::new(task);
+        let weak_arc_task1 = Arc::downgrade(&arc_task1);
+
+        let result =scheduler.register_task(arc_task1.clone());
+        assert_eq!(result,Ok(()));
+
+        let result = scheduler.schedule_task(arc_task1.clone());
+        assert!(result);
+
+        let mut state = scheduler.state.lock().unwrap();
+        let popped=state.ready_queue.pop_front().unwrap();
+        assert!(Arc::ptr_eq(&popped, &arc_task1));
+
+        drop(state);
+
+        let tsw = TestSchedulerWaker{scheduler:weak,task:weak_arc_task1};
+
+        let waker = Waker::from(Arc::new(tsw));
+
+        let mut cx = Context::from_waker(&waker);
+
+        let result =arc_task1.poll_future(&mut cx);
+        assert_eq!(result,TaskPollResult::Requeue);
+
+        assert_eq!(arc_task1.state(),ScheduleState::Queued);
+
+        let state = scheduler.state.lock().unwrap();
+
+        assert!(state.ready_queue.is_empty());
+        assert_eq!(state.active_task_registry.len(),1);
+
+        let registered_task1 = state.active_task_registry.get(&Id(1)).unwrap();
+        assert!(Arc::ptr_eq(registered_task1, &arc_task1));
+    }
+
+    #[test]
+    fn test_concurrent_schedule_same_task(){
+        let scheduler = Arc::new(Scheduler::new());
+
+        let task1= create_task(1,&scheduler);   
+        let arc_task1 = Arc::new(task1);
+
+        let result =scheduler.register_task(arc_task1.clone());
+        assert_eq!(result,Ok(()));
+
+        let barrier = Arc::new(Barrier::new(8));
+        
+        let mut handles =  Vec::new();
+
+        for _ in 0..8{
+            let clone_scheduler = scheduler.clone();
+            let clone_task = arc_task1.clone();
+            let clone_barrier = barrier.clone();
+            let handle = thread::spawn(move ||{
+                clone_barrier.wait();
+                clone_scheduler.schedule_task(clone_task)
+            });
+            handles.push(handle);    
+        }
+        let mut results = Vec::new();
+
+        for h in handles{
+            let r=h.join().unwrap();
+            results.push(r);
+        }
+
+        let count = results.iter().filter(|&&x|x).count();
+        assert_eq!(count,1);
+
+        let state = scheduler.state.lock().unwrap();
+
+        assert_eq!(state.ready_queue.len(),1);
+        assert_eq!(state.active_task_registry.len(),1);
+
+        let registered_task1 = state.active_task_registry.get(&Id(1)).unwrap();
+        assert!(Arc::ptr_eq(registered_task1, &arc_task1));
+
+        assert_eq!(arc_task1.state(),ScheduleState::Queued);
+
+        let first_element = &state.ready_queue[0];
+        assert!(Arc::ptr_eq(first_element, &arc_task1));
+    }
+
+    #[test]
+    fn test_concurrent_schedule_distinct_tasks(){
+        let scheduler = Arc::new(Scheduler::new());
+        let mut tasks = Vec::new();
+        for i in 1..9{
+            let clone_scheduler = scheduler.clone();
+            let task1= create_task(i,&clone_scheduler);   
+            let arc_task1 = Arc::new(task1);
+            let result=clone_scheduler.register_task(arc_task1.clone());
+            assert_eq!(result,Ok(()));
+            tasks.push(arc_task1);
+        }
+
+        let tasks2=tasks.clone();
+        let barrier = Arc::new(Barrier::new(8));
+
+        let mut handles = vec![];
+        for task in tasks{
+            let clone_scheduler = scheduler.clone();
+            let clone_barrier = barrier.clone();
+            let handle=thread::spawn(move ||{
+                clone_barrier.wait();
+                clone_scheduler.schedule_task(task.clone())
+            });
+            handles.push(handle);
+        }
+
+        let mut results = vec![];
+        for h in handles{
+            results.push(h.join().unwrap())
+        }
+
+        let count = results.iter().filter(|&&x|x).count();
+        assert_eq!(count,8);
+
+        let state = scheduler.state.lock().unwrap();
+
+        assert_eq!(state.ready_queue.len(),8);
+        assert_eq!(state.active_task_registry.len(),8);
+    
+        for task in tasks2{
+            let id =task.id();
+            let registered_task = state.active_task_registry.get(&id).unwrap();
+            assert_eq!(state.ready_queue.iter().filter(|&x|Arc::ptr_eq(&x, &task)).count(),1);
+            assert!(Arc::ptr_eq(&task, registered_task));
+            assert_eq!(task.state(),ScheduleState::Queued);
+        }
+    }
+
+    #[test]
+    fn test_concurrent_schedule_valid_and_invalid_allocations(){
+        let scheduler = Arc::new(Scheduler::new());
+
+        let task1= create_task(1,&scheduler);   
+        let arc_task1 = Arc::new(task1);
+
+        let task2= create_task(1,&scheduler);   
+        let arc_task2 = Arc::new(task2);
+
+        assert_eq!(arc_task1.id(),arc_task2.id());
+        assert!(!Arc::ptr_eq(&arc_task1, &arc_task2));
+    
+        let result =scheduler.register_task(arc_task1.clone());
+        assert_eq!(result,Ok(()));
+
+        let barrier = Arc::new(Barrier::new(8));
+
+        let mut handles1 = vec![];
+        let mut handles2 = vec![];
+
+        for _ in 0..4{
+            let clone_barrier = barrier.clone();
+            let clone_arc_task1=arc_task1.clone();
+            let clone_scheduler = scheduler.clone();
+            let handle=thread::spawn(move ||{
+                clone_barrier.wait();
+                clone_scheduler.schedule_task(clone_arc_task1)
+            });
+            handles1.push(handle);
+        }
+
+        for _ in 0..4{
+            let clone_barrier = barrier.clone();
+            let clone_arc_task2=arc_task2.clone();
+            let clone_scheduler = scheduler.clone();
+            let handle=thread::spawn(move ||{
+                clone_barrier.wait();
+                clone_scheduler.schedule_task(clone_arc_task2)
+            });
+            handles2.push(handle);
+        }
+
+        let mut results1= vec![];
+        let mut results2= vec![];
+
+        for h in handles1{
+            results1.push(h.join().unwrap())
+        }
+
+        for h in handles2{
+            results2.push(h.join().unwrap())
+        }
+
+        let true_1 = results1.iter().filter(|&&x|x).count();
+        assert_eq!(true_1,1);
+
+        let false_3 = results1.iter().filter(|&&x|!x).count();
+        assert_eq!(false_3,3);
+
+        let false_4 = results2.iter().filter(|&&x|!x).count();
+        assert_eq!(false_4,4);
+
+        assert_eq!(arc_task1.state(),ScheduleState::Queued);
+        assert_eq!(arc_task2.state(),ScheduleState::Waiting);
+
+        let state = scheduler.state.lock().unwrap();
+
+        assert_eq!(state.ready_queue.len(),1);
+        assert_eq!(state.active_task_registry.len(),1);
+
+        let registered_task1 = state.active_task_registry.get(&Id(1)).unwrap();
+        assert!(Arc::ptr_eq(registered_task1, &arc_task1));
+
+        let index_0 = &state.ready_queue[0];
+        assert!(Arc::ptr_eq(index_0, &arc_task1));
     }
 }
