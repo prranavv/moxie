@@ -15,6 +15,7 @@ pub struct Task{
 }
 
 impl Task {
+
     pub(crate) fn new<F>(
         f:F,
         id: Id,
@@ -28,6 +29,10 @@ impl Task {
 
     pub(crate) fn id(&self)->Id{
         self.id
+    }
+
+    pub(crate) fn state(&self)->ScheduleState{
+        *self.state.lock().unwrap()
     }
 
     pub(crate) fn poll_future(&self,cx:&mut Context<'_>)->TaskPollResult{
