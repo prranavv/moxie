@@ -127,6 +127,17 @@ impl Task {
 #[cfg(test)]
 mod tests{
 
+    struct SelfWakingFuture{
+        shared_state: Arc<Mutex<SelfWakingEvent>>
+    }
+
+    impl SelfWakingFuture{
+        fn new()->Self{
+            let e = SelfWakingEvent{ready:false};
+            Self { shared_state: Arc::new(Mutex::new(e)) }
+        }
+    }
+
     struct CounterFuture{
         shared_state:Arc<Mutex<Event>>
     }
@@ -137,6 +148,11 @@ mod tests{
             let x = Arc::new(Mutex::new(event));
             Self { shared_state: x }
         }
+    }
+
+    #[derive(Debug)]
+    struct SelfWakingEvent{
+        ready:bool,
     }
 
     #[derive(Debug)]
@@ -163,7 +179,34 @@ mod tests{
         }
     }
 
-    use std::{sync::{Arc, Barrier, Mutex}, task::{Context, Poll, Waker}, thread};
+    impl Future for SelfWakingFuture{
+        type Output = ();
+
+        fn poll(self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<Self::Output> {
+            println!("Invoked poll");
+            let mut shared_state= self.shared_state.lock().unwrap();
+            if shared_state.ready{
+                std::task::Poll::Ready(())
+            }else{
+                shared_state.ready=true;
+                cx.waker().wake_by_ref();
+                println!("Before Returning Pending");          
+                std::task::Poll::Pending
+            }
+        }
+    }
+
+    struct TestTaskWaker{
+        task: Weak<Task>
+    }
+
+    impl Wake for TestTaskWaker{
+        fn wake(self: Arc<Self>) {
+            self.task.upgrade().unwrap().notify();
+        }
+    }
+
+    use std::{sync::{Arc, Barrier, Mutex, Weak}, task::{Context, Poll, Wake, Waker}, thread};
 
     use crate::{scheduler::scheduler::Scheduler, task::{id::Id, poll::TaskPollResult, scheduling_state::ScheduleState, task::Task}, waker::waker::ThreadWaker};
 
@@ -305,6 +348,39 @@ mod tests{
         assert_eq!(future,false);
     }
 
+
+    #[test]
+    fn test_wake_during_polling(){
+        let self_future = SelfWakingFuture::new();
+        let id =Id(1);
+        let scheduler = Arc::new(Scheduler::new());
+        let weak_scheduler=Arc::downgrade(&scheduler);
+        let task = Task::new(self_future, id, weak_scheduler);
+
+        let arc_task = Arc::new(task);
+        let test_waker = TestTaskWaker{task: Arc::downgrade(&arc_task)};
+        let waker=Waker::from(Arc::new(test_waker));
+
+        let mut cx = Context::from_waker(&waker);
+
+        assert!(arc_task.notify());
+
+        let result = arc_task.poll_future(&mut cx);
+        assert_eq!(result,TaskPollResult::Requeue);
+
+        assert_eq!(*arc_task.state.lock().unwrap(),ScheduleState::Queued);
+        assert!(arc_task.future.lock().unwrap().is_some());
+
+        let result = arc_task.poll_future(&mut cx);
+        assert_eq!(result,TaskPollResult::Completed);
+        
+        assert_eq!(*arc_task.state.lock().unwrap(),ScheduleState::Completed);
+        assert!(arc_task.future.lock().unwrap().is_none());
+
+        let result = arc_task.poll_future(&mut cx);
+        assert_eq!(result,TaskPollResult::Rejected)
+    }
+    
     #[test]
     fn test_notify_waiting_task(){
         let (task,_scheduler) = create_task(1);   
