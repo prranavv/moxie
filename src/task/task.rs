@@ -2,6 +2,7 @@ use std::sync::{Mutex, Weak};
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
+use crate::task::poll::TaskPollResult;
 use crate::{scheduler::scheduler::Scheduler, task::{id::Id, scheduling_state::ScheduleState}};
 
 type BoxFuture = Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
@@ -14,7 +15,7 @@ pub struct Task{
 }
 
 impl Task {
-    pub fn new<F>(
+    pub(crate) fn new<F>(
         f:F,
         id: Id,
         scheduler: Weak<Scheduler>
@@ -25,35 +26,46 @@ impl Task {
         Self { future:Mutex::new(Some(Box::pin(f))), id, state: Mutex::new(ScheduleState::Waiting), scheduler }
     }
 
-    pub fn id(&self)->Id{
+    pub(crate) fn id(&self)->Id{
         self.id
     }
 
-    pub fn poll_future(&self,cx:&mut Context<'_>)->Poll<()>{
-        let taken ={
+    pub(crate) fn poll_future(&self,cx:&mut Context<'_>)->TaskPollResult{
+        let should_poll = self.begin_poll();
+        if !should_poll{
+            return TaskPollResult::Rejected
+        }
+        let taken = {
             let mut lock = self.future.lock().unwrap();
             lock.take()
         };
-        let mut future = taken.unwrap();
-        let mut_fut = future.as_mut();
+        let mut future = taken.expect("A successfully claimed task contains a future");
+        let mut_fut=future.as_mut();
+
         match mut_fut.poll(cx){
             Poll::Ready(_)=>{
-                Poll::Ready(())
+                drop(future);
+                let _result =self.finish_poll(Poll::Ready(()));
+                return TaskPollResult::Completed
             },
             Poll::Pending=>{
                 {
                     let mut lock = self.future.lock().unwrap();
                     if lock.is_some(){
-                        println!("funky biz");
+                        unreachable!("The lock should always be None")
                     }
                     lock.replace(future);
                 }
-                Poll::Pending
+                let result = self.finish_poll(Poll::Pending);
+                match result{
+                    true=>return TaskPollResult::Requeue,
+                    false=>return TaskPollResult::Waiting
+                }
             }
         }
     }
 
-    fn notify(&self)->bool{
+    pub(crate) fn notify(&self)->bool{
         let mut state = self.state.lock().unwrap();
         let (next_state,enqueue)=match *state{
             ScheduleState::Waiting=>(ScheduleState::Queued,true),
