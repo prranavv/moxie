@@ -78,6 +78,38 @@ impl Task {
         *state=next_state;
         should_poll
     }
+
+    fn finish_poll(&self,result: Poll<()>)->bool{
+        let mut state = self.state.lock().unwrap();
+        let requeue =match (*state,result){
+            (ScheduleState::BeingPolled,Poll::Ready(_))=>{
+                *state = ScheduleState::Completed;
+                false
+            },
+            (ScheduleState::BeingPolled,Poll::Pending)=>{
+                *state=ScheduleState::Waiting;
+                false
+            },
+            (ScheduleState::Notified,Poll::Ready(_))=>{
+                *state=ScheduleState::Completed;
+                false
+            },
+            (ScheduleState::Notified,Poll::Pending)=>{
+                *state=ScheduleState::Queued;
+                true
+            },
+            (ScheduleState::Waiting,_)=>{
+                unreachable!("Invalid transition state")
+            },
+            (ScheduleState::Queued,_)=>{
+                unreachable!("Invalid transition state")
+            },
+            (ScheduleState::Completed,_)=>{
+                unreachable!("Invalid transition state")
+            },
+        };
+        requeue
+    }
 }
 
 #[cfg(test)]
@@ -332,5 +364,190 @@ mod tests{
     
         let number_of_times_true=results.iter().filter(|&&x|x==true).count();
         assert_eq!(number_of_times_true,1);
+    }
+
+    #[test]
+    fn test_finish_poll_being_polled_pending_transition(){
+        let (task,_scheduler) = create_task(1); 
+        assert_eq!(*task.state.lock().unwrap(),ScheduleState::Waiting);
+        task.notify();
+        assert_eq!(*task.state.lock().unwrap(),ScheduleState::Queued);
+        
+        task.begin_poll();
+        assert_eq!(*task.state.lock().unwrap(),ScheduleState::BeingPolled);
+        
+        let requeue=task.finish_poll(Poll::Pending);
+        assert_eq!(*task.state.lock().unwrap(),ScheduleState::Waiting);
+
+        assert!(!requeue)
+    }
+
+    #[test]
+    fn test_finish_poll_being_polled_ready_transition(){
+        let (task,_scheduler) = create_task(1); 
+        assert_eq!(*task.state.lock().unwrap(),ScheduleState::Waiting);
+        
+        task.notify();
+        assert_eq!(*task.state.lock().unwrap(),ScheduleState::Queued);
+        
+        task.begin_poll();
+        assert_eq!(*task.state.lock().unwrap(),ScheduleState::BeingPolled);
+        
+        let requeue=task.finish_poll(Poll::Ready(()));
+        assert_eq!(*task.state.lock().unwrap(),ScheduleState::Completed);
+
+        assert!(!requeue)
+    }
+
+    #[test]
+    fn test_finish_poll_notify_pending_transition(){
+        let (task,_scheduler) = create_task(1); 
+        assert_eq!(*task.state.lock().unwrap(),ScheduleState::Waiting);
+        
+        task.notify();
+        assert_eq!(*task.state.lock().unwrap(),ScheduleState::Queued);
+        
+        task.begin_poll();
+        assert_eq!(*task.state.lock().unwrap(),ScheduleState::BeingPolled);
+
+        task.notify();
+        assert_eq!(*task.state.lock().unwrap(),ScheduleState::Notified);
+        
+        let requeue=task.finish_poll(Poll::Pending);
+        assert_eq!(*task.state.lock().unwrap(),ScheduleState::Queued);
+
+        assert!(requeue)
+    }
+
+    #[test]
+    fn test_finish_poll_notify_ready_transition(){
+        let (task,_scheduler) = create_task(1); 
+        assert_eq!(*task.state.lock().unwrap(),ScheduleState::Waiting);
+        
+        task.notify();
+        assert_eq!(*task.state.lock().unwrap(),ScheduleState::Queued);
+        
+        task.begin_poll();
+        assert_eq!(*task.state.lock().unwrap(),ScheduleState::BeingPolled);
+
+        task.notify();
+        assert_eq!(*task.state.lock().unwrap(),ScheduleState::Notified);
+        
+        let requeue=task.finish_poll(Poll::Ready(()));
+        assert_eq!(*task.state.lock().unwrap(),ScheduleState::Completed);
+
+        assert!(!requeue)
+    }
+
+    #[test]
+    #[should_panic(expected="Invalid transition state")]
+    fn test_finish_poll_for_waiting_transition(){
+        let (task,_scheduler) = create_task(1); 
+        assert_eq!(*task.state.lock().unwrap(),ScheduleState::Waiting);
+
+        task.finish_poll(Poll::Pending);
+    }
+
+    #[test]
+    #[should_panic(expected="Invalid transition state")]
+    fn test_finish_poll_for_queued_transition(){
+        let (task,_scheduler) = create_task(1); 
+        assert_eq!(*task.state.lock().unwrap(),ScheduleState::Waiting);
+
+        task.notify();
+        assert_eq!(*task.state.lock().unwrap(),ScheduleState::Queued);
+
+        task.finish_poll(Poll::Pending);
+    }
+
+    #[test]
+    #[should_panic(expected="Invalid transition state")]
+    fn test_finish_poll_for_completed_transition(){
+        let (task,_scheduler) = create_task(1); 
+        assert_eq!(*task.state.lock().unwrap(),ScheduleState::Waiting);
+
+        task.notify();
+        assert_eq!(*task.state.lock().unwrap(),ScheduleState::Queued);
+        
+        task.begin_poll();
+        assert_eq!(*task.state.lock().unwrap(),ScheduleState::BeingPolled);
+
+        task.notify();
+        assert_eq!(*task.state.lock().unwrap(),ScheduleState::Notified);
+        
+        let requeue=task.finish_poll(Poll::Ready(()));
+        assert_eq!(*task.state.lock().unwrap(),ScheduleState::Completed);
+
+        assert!(!requeue);
+
+        task.finish_poll(Poll::Pending);
+    }
+
+    #[test]
+    fn test_concurrent_notify_and_finish_poll(){
+        let (task,_scheduler) = create_task(1); 
+        assert!(task.notify());
+        assert!(task.begin_poll());
+
+        assert_eq!(*task.state.lock().unwrap(),ScheduleState::BeingPolled);
+        
+        let arc_task = Arc::new(task);
+        let barrier = Arc::new(Barrier::new(2));
+        let clone_task = arc_task.clone();
+        let clone_barrier = barrier.clone();
+
+        let clone_task_2 = arc_task.clone();
+        let clone_barrier_2 = barrier.clone();
+        let handle1= thread::spawn(move ||{
+            clone_barrier.wait();
+            clone_task.notify()
+        });
+
+        let handle2=thread::spawn(move ||{
+            clone_barrier_2.wait();
+            clone_task_2.finish_poll(Poll::Pending)
+        });
+
+        let r1= handle1.join().unwrap();
+        let r2=handle2.join().unwrap();
+        let results= vec![r1,r2];
+        let c = results.iter().filter(|&&x|x).count();
+
+        assert_eq!(c,1);
+        assert_eq!(*arc_task.state.lock().unwrap(),ScheduleState::Queued)
+    }
+
+    #[test]
+    fn test_concurrent_notify_and_finish_poll_ready(){
+        let (task,_scheduler) = create_task(1); 
+        assert!(task.notify());
+        assert!(task.begin_poll());
+
+        assert_eq!(*task.state.lock().unwrap(),ScheduleState::BeingPolled);
+
+        let arc_task = Arc::new(task);
+        let barrier = Arc::new(Barrier::new(2));
+        let clone_task = arc_task.clone();
+        let clone_barrier = barrier.clone();
+
+        let clone_task_2 = arc_task.clone();
+        let clone_barrier_2 = barrier.clone();
+        let handle1= thread::spawn(move ||{
+            clone_barrier.wait();
+            clone_task.notify()
+        });
+
+        let handle2=thread::spawn(move ||{
+            clone_barrier_2.wait();
+            clone_task_2.finish_poll(Poll::Ready(()))
+        });
+
+        let r1= handle1.join().unwrap();
+        let r2=handle2.join().unwrap();
+        let results= vec![r1,r2];
+        let c = results.iter().filter(|&&x|x).count();
+
+        assert_eq!(c,0);
+        assert_eq!(*arc_task.state.lock().unwrap(),ScheduleState::Completed)
     }
 }
