@@ -165,7 +165,7 @@ mod tests{
 
     use std::{sync::{Arc, Barrier, Mutex}, task::{Context, Poll, Waker}, thread};
 
-    use crate::{scheduler::scheduler::Scheduler, task::{id::Id, scheduling_state::ScheduleState, task::Task}, waker::waker::ThreadWaker};
+    use crate::{scheduler::scheduler::Scheduler, task::{id::Id, poll::TaskPollResult, scheduling_state::ScheduleState, task::Task}, waker::waker::ThreadWaker};
 
 
     async fn foo(){
@@ -193,7 +193,7 @@ mod tests{
     }
 
     #[test]
-    fn test_task_poll(){
+    fn test_task_poll_waiting(){
         let (task,_scheduler) = create_task(1);   
 
         let rawwaker =  ThreadWaker::create_raw_waker();
@@ -201,10 +201,54 @@ mod tests{
         let mut cx = Context::from_waker(&waker);
         
         let result =task.poll_future(&mut cx);
-        assert_eq!(result,Poll::Ready(()));
+        assert_eq!(result,TaskPollResult::Rejected);
+
+        let future =task.future.lock().unwrap().is_none();
+        assert_eq!(future,false);
+
+        assert_eq!(*task.state.lock().unwrap(),ScheduleState::Waiting)
+    }
+
+    #[test]
+    fn test_task_poll_queue(){
+        let (task,_scheduler) = create_task(1);   
+
+        let rawwaker =  ThreadWaker::create_raw_waker();
+        let waker = unsafe{ Waker::from_raw(rawwaker) };
+        let mut cx = Context::from_waker(&waker);
+
+        task.notify();
+        
+        let result =task.poll_future(&mut cx);
+        assert_eq!(result,TaskPollResult::Completed);
 
         let future =task.future.lock().unwrap().is_none();
         assert_eq!(future,true);
+
+        assert_eq!(*task.state.lock().unwrap(),ScheduleState::Completed)
+    }
+
+    #[test]
+    fn test_pending_task(){
+        let counter_future = CounterFuture::new();
+        let id = Id(1);
+        let scheduler = Arc::new(Scheduler::new());
+        let weak_scheduler=Arc::downgrade(&scheduler);
+        let task = Task::new(counter_future, id, weak_scheduler);
+
+        let rawwaker =  ThreadWaker::create_raw_waker();
+        let waker = unsafe{ Waker::from_raw(rawwaker) };
+        let mut cx = Context::from_waker(&waker);
+
+        task.notify();
+
+        let result = task.poll_future(&mut cx);
+        assert_eq!(result,TaskPollResult::Waiting);
+
+        let future =task.future.lock().unwrap().is_some();
+        assert_eq!(future,true);
+
+        assert_eq!(*task.state.lock().unwrap(),ScheduleState::Waiting)
     }
 
     #[test]
@@ -219,18 +263,46 @@ mod tests{
         let waker = unsafe{ Waker::from_raw(rawwaker) };
         let mut cx = Context::from_waker(&waker);
 
+        task.notify();
+
         let result = task.poll_future(&mut cx);
-        assert_eq!(result,Poll::Pending);
+        assert_eq!(result,TaskPollResult::Waiting);
+
         let future =task.future.lock().unwrap().is_some();
         assert_eq!(future,true);
+
+        assert_eq!(*task.state.lock().unwrap(),ScheduleState::Waiting);
+
         let result = task.poll_future(&mut cx);
-        assert_eq!(result,Poll::Pending);
+        assert_eq!(result,TaskPollResult::Rejected);
+
+        task.notify();
+        
+        let result = task.poll_future(&mut cx);
+        assert_eq!(result,TaskPollResult::Waiting);
+
         let future =task.future.lock().unwrap().is_some();
         assert_eq!(future,true);
+
+        assert_eq!(*task.state.lock().unwrap(),ScheduleState::Waiting);
+
+        task.notify();
+        
         let result = task.poll_future(&mut cx);
-        assert_eq!(result,Poll::Ready(()));
-        let future =task.future.lock().unwrap().is_none();
-        assert_eq!(future,true);
+        assert_eq!(result,TaskPollResult::Completed);
+
+        let future =task.future.lock().unwrap().is_some();
+        assert_eq!(future,false);
+
+        assert_eq!(*task.state.lock().unwrap(),ScheduleState::Completed);
+
+        assert!(!task.notify());
+        
+        let result = task.poll_future(&mut cx);
+        assert_eq!(result,TaskPollResult::Rejected);
+
+        let future =task.future.lock().unwrap().is_some();
+        assert_eq!(future,false);
     }
 
     #[test]
