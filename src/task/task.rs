@@ -65,6 +65,19 @@ impl Task {
         *state=next_state;
         enqueue
     }
+
+    fn begin_poll(&self)->bool{
+        let mut state = self.state.lock().unwrap();
+        let (next_state,should_poll)=match *state{
+            ScheduleState::Waiting=>(ScheduleState::Waiting,false),
+            ScheduleState::Queued=>(ScheduleState::BeingPolled,true),
+            ScheduleState::BeingPolled=>(ScheduleState::BeingPolled,false),
+            ScheduleState::Notified=>(ScheduleState::Notified,false),
+            ScheduleState::Completed=>(ScheduleState::Completed,false),
+        };
+        *state=next_state;
+        should_poll
+    }
 }
 
 #[cfg(test)]
@@ -236,6 +249,86 @@ mod tests{
         }
 
         assert_eq!(*arc_task.state.lock().unwrap(),ScheduleState::Queued);
+    
+        let number_of_times_true=results.iter().filter(|&&x|x==true).count();
+        assert_eq!(number_of_times_true,1);
+    }
+
+    #[test]
+    fn test_begin_poll_for_waiting_task(){
+        let (task,_scheduler) = create_task(1); 
+        let should_poll=task.begin_poll();
+
+        assert!(!should_poll);
+        assert_eq!(*task.state.lock().unwrap(),ScheduleState::Waiting);
+    }
+
+    #[test]
+    fn test_begin_poll_for_queued_task(){
+        let (task,_scheduler) = create_task(1); 
+        *task.state.lock().unwrap()=ScheduleState::Queued;
+        let should_poll=task.begin_poll();
+
+        assert!(should_poll);
+        assert_eq!(*task.state.lock().unwrap(),ScheduleState::BeingPolled);
+    }
+
+    #[test]
+    fn test_begin_poll_for_being_polled_task(){
+        let (task,_scheduler) = create_task(1); 
+        *task.state.lock().unwrap()=ScheduleState::BeingPolled;
+        let should_poll=task.begin_poll();
+
+        assert!(!should_poll);
+        assert_eq!(*task.state.lock().unwrap(),ScheduleState::BeingPolled);
+    }
+
+    #[test]
+    fn test_begin_poll_for_notified_task(){
+        let (task,_scheduler) = create_task(1); 
+        *task.state.lock().unwrap()=ScheduleState::Notified;
+        let should_poll=task.begin_poll();
+
+        assert!(!should_poll);
+        assert_eq!(*task.state.lock().unwrap(),ScheduleState::Notified);
+    }
+
+    #[test]
+    fn test_begin_poll_for_completed_task(){
+        let (task,_scheduler) = create_task(1); 
+        *task.state.lock().unwrap()=ScheduleState::Completed;
+        let should_poll=task.begin_poll();
+
+        assert!(!should_poll);
+        assert_eq!(*task.state.lock().unwrap(),ScheduleState::Completed);
+    }
+
+    #[test]
+    fn test_concurrent_begin_poll(){
+        let (task,_scheduler) = create_task(1); 
+        *task.state.lock().unwrap()=ScheduleState::Queued;
+        let arc_task = Arc::new(task);
+        let arc_barrier = Arc::new(Barrier::new(8));
+
+        let mut handles =Vec::new();
+        for _ in 0..8{
+            let clone_task = arc_task.clone();
+            let clone_arc_barrier = arc_barrier.clone();
+            let handler = thread::spawn(move ||{
+                clone_arc_barrier.wait();
+                let result=clone_task.begin_poll();
+                result
+            });
+            handles.push(handler);
+        }
+
+        let mut results = Vec::new();
+        for h in handles{
+            let r =h.join().unwrap();
+            results.push(r);
+        }
+
+        assert_eq!(*arc_task.state.lock().unwrap(),ScheduleState::BeingPolled);
     
         let number_of_times_true=results.iter().filter(|&&x|x==true).count();
         assert_eq!(number_of_times_true,1);
