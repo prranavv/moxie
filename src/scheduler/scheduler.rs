@@ -32,6 +32,25 @@ impl Scheduler {
             }
         }
     }
+
+    pub(crate) fn schedule_task(&self,task:Arc<Task>)->bool{
+        let mut state = self.state.lock().unwrap();
+
+        let registered_task=match state.active_task_registry.get(&task.id()){
+            Some(r)=>r,
+            None=>return false
+        };
+
+        if !Arc::ptr_eq(registered_task, &task){
+            return false
+        }
+        let enqueue =task.notify();
+        if enqueue{
+            state.ready_queue.push_back(task);
+            return true;
+        }
+        false
+    }
 }
 
 #[cfg(test)]
