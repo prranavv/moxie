@@ -51,6 +51,11 @@ impl Scheduler {
         }
         false
     }
+
+    pub(crate) fn pop_task(&self)->Option<Arc<Task>>{
+        let mut state = self.state.lock().unwrap();
+        state.ready_queue.pop_front()
+    }
 }
 
 #[cfg(test)]
