@@ -14,9 +14,21 @@ impl Executor {
 
 #[cfg(test)]
 mod tests{
+    use std::sync::Arc;
+
+    use crate::{executor::executor::Executor, scheduler::scheduler::Scheduler};
+
     
     #[test]
     fn test_executor_creation(){
-        
+        let scheduler = Arc::new(Scheduler::new());
+        assert_eq!(Arc::strong_count(&scheduler),1);
+
+        let clone = scheduler.clone();
+        let executor = Executor::new(clone);
+        assert_eq!(Arc::strong_count(&scheduler),2);
+
+        drop(executor);
+        assert_eq!(Arc::strong_count(&scheduler),1);
     }
 }
