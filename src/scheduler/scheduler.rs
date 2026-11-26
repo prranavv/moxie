@@ -100,6 +100,14 @@ impl Scheduler {
         self.task_available.notify_one();
         true
     }
+
+    pub(crate) fn wait_for_task(&self)->Arc<Task>{
+        let mutex = self.state.lock().unwrap();
+        let mut mutex = self.task_available.wait_while(mutex,|x|{x.ready_queue.is_empty()}).unwrap();
+        let task = mutex.ready_queue.pop_front().unwrap();
+        drop(mutex);
+        task
+    }
 }
 
 #[cfg(test)]
