@@ -2498,4 +2498,314 @@ mod tests{
         assert_eq!(arc_task2.state(),Queued);
         assert_eq!(arc_task3.state(),Queued);
     }
+
+    #[test]
+    fn test_requeue_and_complete(){
+        let enter_barrier = Arc::new(Barrier::new(2));
+        let release_barrier= Arc::new(Barrier::new(2));
+
+        let clone_enter = enter_barrier.clone();
+        let clone_release = release_barrier.clone();
+
+        let mut poll_count =0; 
+
+        let result=poll_fn(move |_cx|{
+            clone_enter.wait();
+            clone_release.wait();
+            if poll_count==1{
+                return Poll::Ready(())
+            }
+            poll_count+=1;
+            Poll::Pending
+        });
+
+        let scheduler = Arc::new(Scheduler::new());
+        let weak = Arc::downgrade(&scheduler);
+        
+        let task =Task::new(result, Id(1), weak.clone());
+        let arc_task1 = Arc::new(task);
+
+        let result =scheduler.register_task(arc_task1.clone());
+        assert_eq!(result,Ok(()));
+
+        let result = scheduler.schedule_task(arc_task1.clone());
+        assert!(result);
+
+        let t = scheduler.pop_task().unwrap();
+        assert!(Arc::ptr_eq(&t, &arc_task1));
+
+        let handle =  thread::spawn(move||{
+            let waker = Waker::noop();
+            let mut cx = Context::from_waker(waker);
+            t.poll_future(&mut cx)
+        });
+
+        enter_barrier.wait();
+        assert_eq!(arc_task1.state(),ScheduleState::BeingPolled);
+        let x = scheduler.schedule_task(arc_task1.clone());
+        assert!(!x);
+
+        release_barrier.wait();
+
+        let x = handle.join().unwrap();
+        assert_eq!(arc_task1.state(), ScheduleState::Queued);
+        assert_eq!(x,TaskPollResult::Requeue);
+
+        let x= scheduler.requeue_task(arc_task1.clone());
+        assert!(x);
+
+        let y = scheduler.pop_task().unwrap();
+        assert!(Arc::ptr_eq(&y, &arc_task1));
+        let handle =  thread::spawn(move||{
+            let waker = Waker::noop();
+            let mut cx = Context::from_waker(waker);
+            y.poll_future(&mut cx)
+        });
+
+        enter_barrier.wait();
+        release_barrier.wait();
+
+        let rt = handle.join().unwrap();
+        assert_eq!(rt,TaskPollResult::Completed);
+        assert_eq!(arc_task1.state(),ScheduleState::Completed);
+
+        let h=scheduler.remove_completed_task(&arc_task1);
+        assert!(h);
+        let state = scheduler.state.lock().unwrap();
+        assert!(state.ready_queue.is_empty());
+        assert!(state.active_task_registry.is_empty());
+    }
+
+    #[test]
+    fn test_requeue_and_wait(){
+        let enter_barrier = Arc::new(Barrier::new(2));
+        let release_barrier= Arc::new(Barrier::new(2));
+
+        let clone_enter = enter_barrier.clone();
+        let clone_release = release_barrier.clone();
+
+        let result=poll_fn(move |_cx|{
+            clone_enter.wait();
+            clone_release.wait();
+            Poll::Pending
+        });
+
+        let scheduler = Arc::new(Scheduler::new());
+        let weak = Arc::downgrade(&scheduler);
+        
+        let task =Task::new(result, Id(1), weak.clone());
+        let arc_task1 = Arc::new(task);
+
+        let result =scheduler.register_task(arc_task1.clone());
+        assert_eq!(result,Ok(()));
+
+        let result = scheduler.schedule_task(arc_task1.clone());
+        assert!(result);
+
+        let t = scheduler.pop_task().unwrap();
+        assert!(Arc::ptr_eq(&t, &arc_task1));
+
+        let handle =  thread::spawn(move||{
+            let waker = Waker::noop();
+            let mut cx = Context::from_waker(waker);
+            t.poll_future(&mut cx)
+        });
+
+        enter_barrier.wait();
+        assert_eq!(arc_task1.state(),ScheduleState::BeingPolled);
+        let x = scheduler.schedule_task(arc_task1.clone());
+        assert!(!x);
+
+        release_barrier.wait();
+
+        let x = handle.join().unwrap();
+        assert_eq!(arc_task1.state(), ScheduleState::Queued);
+        assert_eq!(x,TaskPollResult::Requeue);
+
+        let x= scheduler.requeue_task(arc_task1.clone());
+        assert!(x);
+
+        let y = scheduler.pop_task().unwrap();
+        assert!(Arc::ptr_eq(&y, &arc_task1));
+        let handle =  thread::spawn(move||{
+            let waker = Waker::noop();
+            let mut cx = Context::from_waker(waker);
+            y.poll_future(&mut cx)
+        });
+
+        enter_barrier.wait();
+        release_barrier.wait();
+
+        let rt = handle.join().unwrap();
+        assert_eq!(rt,TaskPollResult::Waiting);
+        assert_eq!(arc_task1.state(),ScheduleState::Waiting);
+
+        let h=scheduler.remove_completed_task(&arc_task1);
+        assert!(!h);
+        let state = scheduler.state.lock().unwrap();
+        assert!(state.ready_queue.is_empty());
+        assert_eq!(state.active_task_registry.len(),1);
+    }
+
+    #[test]
+    fn test_repeated_requeueing(){
+        let enter_barrier = Arc::new(Barrier::new(2));
+        let release_barrier= Arc::new(Barrier::new(2));
+
+        let clone_enter = enter_barrier.clone();
+        let clone_release = release_barrier.clone();
+
+        let mut poll_count =0; 
+
+        let result=poll_fn(move |_cx|{
+            if poll_count==3{
+                return Poll::Ready(())
+            }
+            clone_enter.wait();
+            clone_release.wait();
+            poll_count+=1;
+            Poll::Pending
+        });
+
+        let scheduler = Arc::new(Scheduler::new());
+        let weak = Arc::downgrade(&scheduler);
+        
+        let task =Task::new(result, Id(1), weak.clone());
+        let arc_task1 = Arc::new(task);
+
+        let result =scheduler.register_task(arc_task1.clone());
+        assert_eq!(result,Ok(()));
+
+        let result = scheduler.schedule_task(arc_task1.clone());
+        assert!(result);
+
+        for _ in 0..3{
+            let t = scheduler.pop_task().unwrap();
+            assert!(Arc::ptr_eq(&t, &arc_task1));
+
+            let handle =  thread::spawn(move||{
+                let waker = Waker::noop();
+                let mut cx = Context::from_waker(waker);
+                t.poll_future(&mut cx)
+            });
+            enter_barrier.wait();
+            assert_eq!(arc_task1.state(),ScheduleState::BeingPolled);
+            let x = scheduler.schedule_task(arc_task1.clone());
+            assert!(!x);
+
+            release_barrier.wait();
+
+            let x = handle.join().unwrap();
+            assert_eq!(arc_task1.state(), ScheduleState::Queued);
+            assert_eq!(x,TaskPollResult::Requeue);
+            let x= scheduler.requeue_task(arc_task1.clone());
+            assert!(x);
+
+            let state = scheduler.state.lock().unwrap();
+            assert_eq!(state.ready_queue.len(),1);
+            assert_eq!(state.active_task_registry.len(),1);
+        }
+        let t = scheduler.pop_task().unwrap();
+        assert!(Arc::ptr_eq(&t, &arc_task1));
+
+        let waker = Waker::noop();
+        let mut cx = Context::from_waker(waker);
+        let y=t.poll_future(&mut cx);
+
+        let x = y;
+        assert_eq!(arc_task1.state(), ScheduleState::Completed);
+        assert_eq!(x,TaskPollResult::Completed);
+        let x= scheduler.remove_completed_task(&arc_task1);
+        assert!(x);
+
+        let state = scheduler.state.lock().unwrap();
+        assert!(state.ready_queue.is_empty());
+        assert!(state.active_task_registry.is_empty());
+    }
+
+    #[test]
+    fn test_concurrent_notification_and_requeue(){
+        let enter_barrier = Arc::new(Barrier::new(2));
+        let release_barrier= Arc::new(Barrier::new(2));
+
+        let clone_enter = enter_barrier.clone();
+        let clone_release = release_barrier.clone();
+
+        let result=poll_fn(move |_cx|{
+            clone_enter.wait();
+            clone_release.wait();
+            Poll::Pending
+        });
+
+        let scheduler = Arc::new(Scheduler::new());
+        let weak = Arc::downgrade(&scheduler);
+        
+        let task =Task::new(result, Id(1), weak.clone());
+        let arc_task1 = Arc::new(task);
+
+        let result =scheduler.register_task(arc_task1.clone());
+        assert_eq!(result,Ok(()));
+
+        let result = scheduler.schedule_task(arc_task1.clone());
+        assert!(result);
+
+        let t = scheduler.pop_task().unwrap();
+        assert!(Arc::ptr_eq(&t, &arc_task1));
+
+        let handle=thread::spawn(move ||{
+            let waker = Waker::noop();
+            let mut cx = Context::from_waker(waker);
+            t.poll_future(&mut cx)
+        });
+
+        enter_barrier.wait();
+
+        let t1=scheduler.schedule_task(arc_task1.clone());
+        assert!(!t1);
+
+        release_barrier.wait();
+
+        let x=handle.join().unwrap();
+        assert_eq!(x,TaskPollResult::Requeue);
+        assert_eq!(arc_task1.state(),ScheduleState::Queued);
+
+        let state = scheduler.state.lock().unwrap();
+        assert!(state.ready_queue.is_empty());
+        drop(state);
+
+        let race_barrier = Arc::new(Barrier::new(2));
+        let cr1=race_barrier.clone();
+        let cr2=race_barrier.clone();
+        let clone_scheduler = scheduler.clone();
+        let c1=arc_task1.clone();
+        let h1=thread::spawn(move ||{
+            cr1.wait();
+            clone_scheduler.requeue_task(c1)
+        });
+
+        let clone_scheduler2= scheduler.clone();
+        let c2=arc_task1.clone();
+        let h2=thread::spawn(move ||{
+            cr2.wait();
+            clone_scheduler2.schedule_task(c2)
+        });
+
+        let r1=h1.join().unwrap();
+        let r2=h2.join().unwrap();
+
+        assert!(r1);
+        assert!(!r2);
+
+        assert_eq!(arc_task1.state(),ScheduleState::Queued);
+
+        let state = scheduler.state.lock().unwrap();
+        assert_eq!(state.ready_queue.len(),1);
+        assert_eq!(state.active_task_registry.len(),1);
+
+        let registered_task1= state.active_task_registry.get(&Id(1)).unwrap();
+        assert!(Arc::ptr_eq(registered_task1, &arc_task1));
+
+        let index0 =&state.ready_queue[0];
+        assert!(Arc::ptr_eq(index0, &arc_task1));
+    }
 }
