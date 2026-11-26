@@ -1,4 +1,3 @@
-use std::ops::Deref;
 use std::sync::{Arc, Mutex, Weak};
 use std::pin::Pin;
 use std::task::{Context, Poll};
