@@ -73,6 +73,28 @@ impl Scheduler {
         state.active_task_registry.remove(&task.id());
         true
     }
+
+    /// Reinserts a task after polling returns TaskPollResult::Requeue
+    /// The caller must invoke this exactly once per Requeue result
+    pub(crate) fn requeue_task(&self,task:Arc<Task>)->bool{
+        let mut state = self.state.lock().unwrap();
+
+        let registered_task=match state.active_task_registry.get(&task.id()){
+            Some(r)=>r,
+            None=>return false
+        };
+
+        if !Arc::ptr_eq(registered_task, &task){
+            return false
+        };
+
+        if task.state()!=ScheduleState::Queued{
+            return false
+        };
+
+        state.ready_queue.push_back(task);
+        true
+    }
 }
 
 #[cfg(test)]
