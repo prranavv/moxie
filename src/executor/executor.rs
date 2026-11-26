@@ -27,7 +27,7 @@ mod tests{
         let clone = scheduler.clone();
         let executor = Executor::new(clone);
         assert_eq!(Arc::strong_count(&scheduler),2);
-
+        assert!(Arc::ptr_eq(&scheduler, &executor.scheduler));
         drop(executor);
         assert_eq!(Arc::strong_count(&scheduler),1);
     }
