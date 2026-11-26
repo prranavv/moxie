@@ -112,8 +112,8 @@ impl Scheduler {
 
 #[cfg(test)]
 mod tests{
-    use std::{future::poll_fn, sync::{Arc, Barrier, Weak, mpsc::{self, RecvTimeoutError}}, task::{Context, Poll, Wake, Waker}, thread, time::Duration, vec};
-    use crate::{scheduler::{error::RegisterTaskError, scheduler::Scheduler}, task::{id::Id, poll::TaskPollResult, scheduling_state::ScheduleState::{self, Queued}, task::Task}, task_waker::TaskWaker};
+    use std::{future::poll_fn, sync::{Arc, Barrier, Mutex, Weak, mpsc::{self, RecvTimeoutError}}, task::{Context, Poll, Wake, Waker}, thread, time::Duration, vec};
+    use crate::{scheduler::{error::RegisterTaskError, scheduler::Scheduler}, task::{id::Id, poll::{self, TaskPollResult}, scheduling_state::ScheduleState::{self, Queued}, task::Task}, task_waker::TaskWaker};
 
     async fn foo(){}
 
@@ -3020,5 +3020,127 @@ mod tests{
 
         let state = scheduler.state.lock().unwrap();
         assert!(state.ready_queue.is_empty());
+    }
+
+    struct Event {
+        ready: bool,
+        waker: Option<Waker>,
+    }
+
+    #[test]
+    fn test_scheduler_multiple_task_lifecycles(){
+        let mut poll_count=0;
+        let future1=poll_fn(move |cx|{
+            if poll_count==1{
+                return Poll::Ready(())
+            }
+            cx.waker().wake_by_ref();
+            poll_count+=1;
+            Poll::Pending
+        });
+        
+        let event = Event{ready:false,waker:None};
+        let shared = Arc::new(Mutex::new(event));
+        let shared1 = shared.clone();
+        let future2=poll_fn(move |cx|{
+            let mut state =  shared1.lock().unwrap();
+            if state.ready{
+                return Poll::Ready(())
+            }
+            state.waker=Some(cx.waker().clone());
+            Poll::Pending
+        });
+
+        let future3=poll_fn(move|_cx|{
+            Poll::Ready(())
+        });
+
+        let scheduler = Arc::new(Scheduler::new());
+        let weak = Arc::downgrade(&scheduler);
+        
+        let task =Task::new(future1, Id(1), weak.clone());
+        let arc_task1 = Arc::new(task);
+    
+        let result =scheduler.register_task(arc_task1.clone());
+        assert_eq!(result,Ok(()));
+
+        let task2 =Task::new(future2, Id(2), weak.clone());
+        let arc_task2 = Arc::new(task2);
+    
+        let result =scheduler.register_task(arc_task2.clone());
+        assert_eq!(result,Ok(()));
+
+        let task3 =Task::new(future3, Id(3), weak.clone());
+        let arc_task3 = Arc::new(task3);
+    
+        let result =scheduler.register_task(arc_task3.clone());
+        assert_eq!(result,Ok(()));
+
+        let waker1 = TaskWaker::create_waker(&arc_task1);
+        waker1.wake_by_ref();
+
+        let waker2 = TaskWaker::create_waker(&arc_task2);
+        waker2.wake_by_ref();
+
+        let waker3 = TaskWaker::create_waker(&arc_task3);
+        waker3.wake_by_ref();
+
+        let t = scheduler.pop_task().unwrap();
+        assert!(Arc::ptr_eq(&t, &arc_task1));
+
+        let mut cx1 = Context::from_waker(&waker1);
+        let r=t.poll_future(&mut cx1);
+        assert_eq!(r,TaskPollResult::Requeue);
+        assert!(scheduler.requeue_task(arc_task1.clone()));
+
+        let t = scheduler.pop_task().unwrap();
+        assert!(Arc::ptr_eq(&t, &arc_task2));
+        let mut cx2 = Context::from_waker(&waker2);
+        let r=t.poll_future(&mut cx2);
+        assert_eq!(r,TaskPollResult::Waiting);
+
+        let t = scheduler.pop_task().unwrap();
+        assert!(Arc::ptr_eq(&t, &arc_task3));
+        let mut cx3 = Context::from_waker(&waker3);
+        let r=t.poll_future(&mut cx3);
+        assert_eq!(r,TaskPollResult::Completed);
+
+        assert!(scheduler.remove_completed_task(&arc_task3));
+
+        let t = scheduler.pop_task().unwrap();
+        assert!(Arc::ptr_eq(&t, &arc_task1));
+        let r=t.poll_future(&mut cx1);
+        assert_eq!(r,TaskPollResult::Completed);
+        assert!(scheduler.remove_completed_task(&arc_task1));
+
+        assert_eq!(arc_task2.state(), ScheduleState::Waiting);
+
+        {
+            let state = scheduler.state.lock().unwrap();
+            assert!(state.ready_queue.is_empty());
+            assert_eq!(state.active_task_registry.len(), 1);
+        }
+
+        let mut state =shared.lock().unwrap();
+        state.ready=true;
+        let w=state.waker.take().unwrap();
+
+        drop(state);
+
+        w.wake();
+
+        let t = scheduler.pop_task().unwrap();
+        assert!(Arc::ptr_eq(&t, &arc_task2));
+        let r=t.poll_future(&mut cx2);
+        assert_eq!(r,TaskPollResult::Completed);
+        assert!(scheduler.remove_completed_task(&arc_task2));
+
+        assert_eq!(arc_task1.state(), ScheduleState::Completed);
+        assert_eq!(arc_task2.state(), ScheduleState::Completed);
+        assert_eq!(arc_task3.state(), ScheduleState::Completed);
+
+        let state = scheduler.state.lock().unwrap();
+        assert!(state.ready_queue.is_empty());
+        assert!(state.active_task_registry.is_empty());
     }
 }
