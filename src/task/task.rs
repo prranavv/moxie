@@ -1,4 +1,5 @@
-use std::sync::{Mutex, Weak};
+use std::ops::Deref;
+use std::sync::{Arc, Mutex, Weak};
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
@@ -126,6 +127,16 @@ impl Task {
             },
         };
         requeue
+    }
+
+    pub(crate) fn request_schedule(self: &Arc<Self>)->bool{
+        let weak_scheduler=self.scheduler.upgrade();
+        let scheduler = match weak_scheduler{
+            Some(x)=>x,
+            None=>return false
+        };
+        let reference = self.clone();
+        scheduler.schedule_task(reference)
     }
 }
 
