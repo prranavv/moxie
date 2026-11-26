@@ -46,11 +46,13 @@ impl Scheduler {
             return false
         }
         let enqueue =task.notify();
-        if enqueue{
-            state.ready_queue.push_back(task);
-            return true;
+        if !enqueue{
+            return false
         }
-        false
+        state.ready_queue.push_back(task);
+        drop(state);
+        self.task_available.notify_one();
+        true
     }
 
     pub(crate) fn pop_task(&self)->Option<Arc<Task>>{
