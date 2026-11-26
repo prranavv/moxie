@@ -96,6 +96,8 @@ impl Scheduler {
         };
 
         state.ready_queue.push_back(task);
+        drop(state);
+        self.task_available.notify_one();
         true
     }
 }
