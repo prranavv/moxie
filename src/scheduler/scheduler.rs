@@ -3143,4 +3143,74 @@ mod tests{
         assert!(state.ready_queue.is_empty());
         assert!(state.active_task_registry.is_empty());
     }
+
+    #[test]
+    fn test_scheduler_worker_external_event_integration(){
+        let event = Event{ready:false,waker:None};
+        let shared = Arc::new(Mutex::new(event));
+        let shared1 = shared.clone();
+        let future1=poll_fn(move |cx|{
+            let mut state =  shared1.lock().unwrap();
+            if state.ready{
+                return Poll::Ready(())
+            }
+            state.waker=Some(cx.waker().clone());
+            Poll::Pending
+        });
+
+        let scheduler = Arc::new(Scheduler::new());
+        let weak = Arc::downgrade(&scheduler);
+        
+        let task =Task::new(future1, Id(1), weak.clone());
+        let arc_task1 = Arc::new(task);
+    
+        let result =scheduler.register_task(arc_task1.clone());
+        assert_eq!(result,Ok(()));
+
+        let waker1 = TaskWaker::create_waker(&arc_task1);
+        waker1.wake_by_ref();
+
+        let cloned_task=arc_task1.clone();
+
+        let (tx,rx) = mpsc::channel();
+        let cloned_scheduler=scheduler.clone();
+        let handle=thread::spawn(move ||{
+            let t = cloned_scheduler.wait_for_task();
+            assert!(Arc::ptr_eq(&t, &cloned_task));
+            let w = TaskWaker::create_waker(&t);
+            let mut cx = Context::from_waker(&w);
+            let r=t.poll_future(&mut cx);
+            assert_eq!(r,TaskPollResult::Waiting);
+            tx.send(r).unwrap();
+            let t = cloned_scheduler.wait_for_task();
+            assert!(Arc::ptr_eq(&t, &cloned_task));
+            let r =t.poll_future(&mut cx);
+            assert_eq!(r,TaskPollResult::Completed);
+            assert!(cloned_scheduler.remove_completed_task(&t));
+            tx.send(r).unwrap();
+        });
+
+        // assert_eq!(arc_task1.state(),ScheduleState::Waiting);
+
+        let x=rx.recv_timeout(Duration::from_secs(4)).unwrap();
+        assert_eq!(x,TaskPollResult::Waiting);
+
+        let mut state =shared.lock().unwrap();
+        state.ready=true;
+        let w=state.waker.take().unwrap();
+
+        drop(state);
+
+        w.wake();
+
+        let x=rx.recv_timeout(Duration::from_secs(4)).unwrap();
+        assert_eq!(x,TaskPollResult::Completed);
+
+        handle.join().unwrap();
+
+        assert_eq!(arc_task1.state(), ScheduleState::Completed);
+        let state = scheduler.state.lock().unwrap();
+        assert!(state.ready_queue.is_empty());
+        assert!(state.active_task_registry.is_empty());
+    }
 }
