@@ -31,4 +31,19 @@ mod tests{
         drop(executor);
         assert_eq!(Arc::strong_count(&scheduler),1);
     }
+
+    #[test]
+    fn test_executor_scheduler_ownership(){
+        let scheduler = Arc::new(Scheduler::new());
+        let weak = Arc::downgrade(&scheduler);
+
+        let clone = scheduler.clone();
+        let executor = Executor::new(clone);
+        drop(scheduler);
+
+        assert!(weak.upgrade().is_some());
+
+        drop(executor);
+        assert!(weak.upgrade().is_none());
+    }
 }
