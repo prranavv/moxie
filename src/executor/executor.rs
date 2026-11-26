@@ -1,6 +1,6 @@
-use std::sync::Arc;
+use std::{sync::Arc, task::Context};
 
-use crate::scheduler::scheduler::Scheduler;
+use crate::{scheduler::scheduler::Scheduler, task::{poll::TaskPollResult, task::Task}, task_waker::TaskWaker};
 
 pub(crate) struct Executor{
     scheduler: Arc<Scheduler>
@@ -9,6 +9,12 @@ pub(crate) struct Executor{
 impl Executor {
     pub(crate) fn new(scheduler: Arc<Scheduler>)->Self{
         Self { scheduler }
+    }
+
+    pub(crate) fn poll_task(&self,task: &Arc<Task>)->TaskPollResult{
+        let waker = TaskWaker::create_waker(task);
+        let mut cx = Context::from_waker(&waker);
+        task.poll_future(&mut cx)
     }
 }
 
