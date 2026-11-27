@@ -16,14 +16,31 @@ impl Executor {
         let mut cx = Context::from_waker(&waker);
         task.poll_future(&mut cx)
     }
+
+    fn handle_poll_result(&self,task:Arc<Task>,result:TaskPollResult){
+        match result {
+            TaskPollResult::Completed=>{
+                let r=self.scheduler.remove_completed_task(&task);
+                assert!(r,"Executor invariant violated: completed task removal failed")
+            },
+            TaskPollResult::Rejected=>{
+                panic!("Executor invariant violated: polling a retrieved task was rejected")
+            },
+            TaskPollResult::Requeue=>{
+                let r=self.scheduler.requeue_task(task);
+                assert!(r,"Executor invariant violated: task requeue failed")
+            },
+            TaskPollResult::Waiting=>{
+
+            }
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests{
-    use std::sync::Arc;
-
-    use crate::{executor::executor::Executor, scheduler::scheduler::Scheduler};
-
+    use std::{future::{self, poll_fn}, sync::Arc, task::Poll};
+    use crate::{executor::executor::Executor, scheduler::scheduler::Scheduler, task::{id::Id, poll::TaskPollResult, scheduling_state::ScheduleState, task::Task}, task_waker::TaskWaker};
     
     #[test]
     fn test_executor_creation(){
