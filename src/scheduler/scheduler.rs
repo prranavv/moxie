@@ -142,8 +142,8 @@ impl Scheduler {
 
 #[cfg(test)]
 mod tests{
-    use std::{future::poll_fn, sync::{Arc, Barrier, Mutex, Weak, mpsc::{self, RecvTimeoutError}}, task::{Context, Poll, Wake, Waker}, thread, time::Duration, vec};
-    use crate::{scheduler::{error::RegisterTaskError, scheduler::Scheduler}, task::{id::Id, poll::{self, TaskPollResult}, scheduling_state::ScheduleState::{self, Queued}, task::Task}, task_waker::TaskWaker};
+    use std::{future::{self, poll_fn}, sync::{Arc, Barrier, Mutex, Weak, mpsc::{self}}, task::{Context, Poll, Wake, Waker}, thread, time::Duration, vec};
+    use crate::{scheduler::{error::RegisterTaskError, lifecycle::SchedulerLifecycle, scheduler::Scheduler}, task::{id::Id, poll::{TaskPollResult}, scheduling_state::ScheduleState::{self, Queued}, task::Task}, task_waker::TaskWaker};
 
     async fn foo(){}
 
@@ -3242,5 +3242,596 @@ mod tests{
         let state = scheduler.state.lock().unwrap();
         assert!(state.ready_queue.is_empty());
         assert!(state.active_task_registry.is_empty());
+    }
+
+    #[test]
+    fn test_scheduler_initial_lifecycle(){
+        let scheduler = Arc::new(Scheduler::new());
+
+        let mutex= scheduler.state.lock().unwrap();
+        assert_eq!(mutex.lifecycle,SchedulerLifecycle::Running);
+        assert!(mutex.ready_queue.is_empty());
+        assert!(mutex.active_task_registry.is_empty());
+    }
+
+    #[test]
+    fn test_shutdown_empty_registry(){
+        let scheduler = Arc::new(Scheduler::new());
+        assert!(scheduler.initiate_shutdown());
+
+        let mutex = scheduler.state.lock().unwrap();
+        assert_eq!(mutex.lifecycle,SchedulerLifecycle::Stopped);
+        assert!(mutex.ready_queue.is_empty());
+        assert!(mutex.active_task_registry.is_empty());
+    }
+
+    #[test]
+    fn test_shutdown_with_active_tasks(){
+        let scheduler = Arc::new(Scheduler::new());
+
+        let task1= create_task(1,&scheduler);   
+        let arc_task1 = Arc::new(task1);
+
+        let task2= create_task(3,&scheduler);   
+        let arc_task2 = Arc::new(task2);
+
+        let result =scheduler.register_task(arc_task1.clone());
+        assert_eq!(result,Ok(()));
+
+        let result =scheduler.register_task(arc_task2.clone());
+        assert_eq!(result,Ok(()));
+
+        assert!(scheduler.initiate_shutdown());
+
+        let mutex = scheduler.state.lock().unwrap();
+        assert_eq!(mutex.lifecycle,SchedulerLifecycle::ShuttingDown);
+        assert!(mutex.ready_queue.is_empty());
+        assert_eq!(mutex.active_task_registry.len(),2);
+    }
+
+    #[test]
+    fn test_repeated_shutdown_while_shutting_down(){
+        let scheduler = Arc::new(Scheduler::new());
+
+        let task1= create_task(1,&scheduler);   
+        let arc_task1 = Arc::new(task1);
+
+        let result =scheduler.register_task(arc_task1.clone());
+        assert_eq!(result,Ok(()));
+
+        assert!(scheduler.initiate_shutdown());
+        assert!(!scheduler.initiate_shutdown());
+
+        let mutex = scheduler.state.lock().unwrap();
+        assert_eq!(mutex.lifecycle,SchedulerLifecycle::ShuttingDown);
+        assert!(mutex.ready_queue.is_empty());
+        assert_eq!(mutex.active_task_registry.len(),1);
+    }
+    
+    #[test]
+    fn test_repeated_shutdown_after_stopping(){
+        let scheduler = Arc::new(Scheduler::new());
+        assert!(scheduler.initiate_shutdown());
+        assert!(!scheduler.initiate_shutdown());
+        assert!(!scheduler.initiate_shutdown());
+
+        let mutex = scheduler.state.lock().unwrap();
+        assert_eq!(mutex.lifecycle,SchedulerLifecycle::Stopped);
+        assert!(mutex.ready_queue.is_empty());
+        assert!(mutex.active_task_registry.is_empty());
+    }
+
+    #[test]
+    fn test_register_task_while_shutting_down(){
+        let scheduler = Arc::new(Scheduler::new());
+
+        let task1= create_task(1,&scheduler);   
+        let arc_task1 = Arc::new(task1);
+
+        let result =scheduler.register_task(arc_task1.clone());
+        assert_eq!(result,Ok(()));
+
+        assert!(scheduler.initiate_shutdown());
+
+        let task2= create_task(3,&scheduler);   
+        let arc_task2 = Arc::new(task2);
+
+        let result =scheduler.register_task(arc_task2.clone());
+        assert_eq!(result,Err(RegisterTaskError::SchedulerNotRunning));
+
+        let mutex = scheduler.state.lock().unwrap();
+        assert_eq!(mutex.lifecycle,SchedulerLifecycle::ShuttingDown);
+        assert!(mutex.ready_queue.is_empty());
+        assert_eq!(mutex.active_task_registry.len(),1);
+        assert!(mutex.active_task_registry.contains_key(&Id(1)));
+        assert!(!mutex.active_task_registry.contains_key(&Id(3)))
+    }
+
+    #[test]
+    fn test_register_task_after_stopping(){
+        let scheduler = Arc::new(Scheduler::new());
+
+        assert!(scheduler.initiate_shutdown());
+
+        let task2= create_task(3,&scheduler);   
+        let arc_task2 = Arc::new(task2);
+
+        let result =scheduler.register_task(arc_task2.clone());
+        assert_eq!(result,Err(RegisterTaskError::SchedulerNotRunning));
+        let mutex = scheduler.state.lock().unwrap();
+        assert_eq!(mutex.lifecycle,SchedulerLifecycle::Stopped);
+        assert!(mutex.ready_queue.is_empty());
+        assert!(mutex.active_task_registry.is_empty());
+    }
+
+    #[test]
+    fn test_register_duplicate_task_while_shutting_down(){
+        let scheduler = Arc::new(Scheduler::new());
+
+        let task1= create_task(1,&scheduler);   
+        let arc_task1 = Arc::new(task1);
+
+        let task2= create_task(1,&scheduler);   
+        let arc_task2 = Arc::new(task2);
+
+        let result =scheduler.register_task(arc_task1.clone());
+        assert_eq!(result,Ok(()));
+
+        assert!(scheduler.initiate_shutdown());
+
+        let result =scheduler.register_task(arc_task2.clone());
+        assert_eq!(result,Err(RegisterTaskError::SchedulerNotRunning));
+
+        let mutex = scheduler.state.lock().unwrap();
+        assert_eq!(mutex.lifecycle,SchedulerLifecycle::ShuttingDown);
+        assert!(mutex.ready_queue.is_empty());
+        
+        let x = mutex.active_task_registry.get(&Id(1)).unwrap();
+        assert!(Arc::ptr_eq(x, &arc_task1));
+        assert_eq!(mutex.lifecycle,SchedulerLifecycle::ShuttingDown);
+        assert_eq!(mutex.active_task_registry.len(), 1);
+    }
+
+    #[test]
+    fn test_schedule_existing_task_during_shutdown(){
+        let scheduler = Arc::new(Scheduler::new());
+
+        let task1= create_task(1,&scheduler);   
+        let arc_task1 = Arc::new(task1);
+
+        let result =scheduler.register_task(arc_task1.clone());
+        assert_eq!(result,Ok(()));
+
+        assert!(scheduler.initiate_shutdown());
+
+        assert!(scheduler.schedule_task(arc_task1.clone()));
+
+        assert_eq!(arc_task1.state(),ScheduleState::Queued);
+
+        let mutex = scheduler.state.lock().unwrap();
+        assert_eq!(mutex.lifecycle,SchedulerLifecycle::ShuttingDown);
+        assert_eq!(mutex.active_task_registry.len(), 1);
+        assert_eq!(mutex.ready_queue.len(), 1);
+
+        let x = mutex.ready_queue.front().unwrap();
+        assert!(Arc::ptr_eq(&x, &arc_task1));
+        assert_eq!(mutex.lifecycle,SchedulerLifecycle::ShuttingDown);
+    }
+
+    #[test]
+    fn test_requeue_task_during_shutdown(){
+        let mut poll_count=0;
+        let future1=poll_fn(move |cx|{
+            if poll_count==1{
+                return Poll::Ready(())
+            }
+            cx.waker().wake_by_ref();
+            poll_count+=1;
+            Poll::Pending
+        });
+
+        let scheduler = Arc::new(Scheduler::new());
+        let weak = Arc::downgrade(&scheduler);
+        
+        let task =Task::new(future1, Id(1), weak.clone());
+        let arc_task1 = Arc::new(task);
+
+        let result =scheduler.register_task(arc_task1.clone());
+        assert_eq!(result,Ok(()));
+
+        let waker = TaskWaker::create_waker(&arc_task1);
+        waker.wake_by_ref();
+
+        assert!(scheduler.initiate_shutdown());
+
+        let t = scheduler.pop_task().unwrap();
+        assert!(Arc::ptr_eq(&t, &arc_task1));
+
+        let mut cx = Context::from_waker(&waker);
+        let r=t.poll_future(&mut cx);
+        assert_eq!(r,TaskPollResult::Requeue);
+
+        let r = scheduler.requeue_task(arc_task1.clone());
+        assert!(r);
+
+        assert_eq!(arc_task1.state(),ScheduleState::Queued);
+
+        let mutex = scheduler.state.lock().unwrap();
+        assert_eq!(mutex.lifecycle,SchedulerLifecycle::ShuttingDown);
+        assert_eq!(mutex.active_task_registry.len(), 1);
+        assert_eq!(mutex.ready_queue.len(), 1);
+        
+        let x = mutex.ready_queue.front().unwrap();
+        assert!(Arc::ptr_eq(&x, &arc_task1));
+    }
+
+    #[test]
+    fn test_partial_task_completion_during_shutdown(){
+        let scheduler = Arc::new(Scheduler::new());
+        let future = future::ready(());
+
+        let weak = Arc::downgrade(&scheduler);
+        
+        let task1 =Task::new(future.clone(), Id(1), weak.clone());
+        let arc_task1 = Arc::new(task1);
+    
+        let task2 =Task::new(future, Id(2), weak.clone());
+        let arc_task2 = Arc::new(task2);
+
+        let result =scheduler.register_task(arc_task1.clone());
+        assert_eq!(result,Ok(()));
+
+        let result =scheduler.register_task(arc_task2.clone());
+        assert_eq!(result,Ok(()));
+
+        let waker = TaskWaker::create_waker(&arc_task1);
+        waker.wake_by_ref();
+
+        assert!(scheduler.initiate_shutdown());
+
+        let t = scheduler.pop_task().unwrap();
+        assert!(Arc::ptr_eq(&t, &arc_task1));
+
+        let mut cx = Context::from_waker(&waker);
+        let r=t.poll_future(&mut cx);
+        assert_eq!(r,TaskPollResult::Completed);
+
+        assert!(scheduler.remove_completed_task(&arc_task1));
+        let mutex = scheduler.state.lock().unwrap();
+        assert_eq!(mutex.lifecycle,SchedulerLifecycle::ShuttingDown);
+        assert_eq!(mutex.active_task_registry.len(), 1);
+        assert!(mutex.ready_queue.is_empty());
+        assert!(!mutex.active_task_registry.contains_key(&Id(1)));
+        assert!(mutex.active_task_registry.contains_key(&Id(2)));
+
+        assert_eq!(arc_task2.state(),ScheduleState::Waiting)
+    }
+
+    #[test]
+    fn test_final_task_completion_during_shutdown(){
+        let scheduler = Arc::new(Scheduler::new());
+        let future = future::ready(());
+
+        let weak = Arc::downgrade(&scheduler);
+        
+        let task1 =Task::new(future.clone(), Id(1), weak.clone());
+        let arc_task1 = Arc::new(task1);
+
+        let result =scheduler.register_task(arc_task1.clone());
+        assert_eq!(result,Ok(()));
+
+        let waker = TaskWaker::create_waker(&arc_task1);
+        waker.wake_by_ref();
+
+        assert!(scheduler.initiate_shutdown());
+
+        let t = scheduler.pop_task().unwrap();
+        assert!(Arc::ptr_eq(&t, &arc_task1));
+
+        let mut cx = Context::from_waker(&waker);
+        let r=t.poll_future(&mut cx);
+        assert_eq!(r,TaskPollResult::Completed);
+
+        let mutex = scheduler.state.lock().unwrap();
+        assert_eq!(mutex.lifecycle,SchedulerLifecycle::ShuttingDown);
+        drop(mutex);
+        assert!(scheduler.remove_completed_task(&arc_task1));
+
+        let mutex = scheduler.state.lock().unwrap();
+        assert_eq!(mutex.lifecycle,SchedulerLifecycle::Stopped);
+        assert!(mutex.ready_queue.is_empty());
+        assert!(mutex.active_task_registry.is_empty());
+    }
+
+    #[test]
+    fn test_wait_for_task_after_stopping(){
+        let scheduler = Arc::new(Scheduler::new());
+
+        assert!(scheduler.initiate_shutdown());
+        assert!(scheduler.wait_for_task().is_none());
+        
+        let mutex = scheduler.state.lock().unwrap();
+        assert_eq!(mutex.lifecycle,SchedulerLifecycle::Stopped);
+        assert!(mutex.ready_queue.is_empty());
+        assert!(mutex.active_task_registry.is_empty());
+    }
+
+    #[test]
+    fn test_wait_for_task_during_shutdown(){
+        let scheduler = Arc::new(Scheduler::new());
+
+        let task1= create_task(1,&scheduler);   
+        let arc_task1 = Arc::new(task1);
+
+        let result =scheduler.register_task(arc_task1.clone());
+        assert_eq!(result,Ok(()));
+
+        let waker = TaskWaker::create_waker(&arc_task1);
+        waker.wake_by_ref();
+
+        assert!(scheduler.initiate_shutdown());
+
+        let x = scheduler.wait_for_task().unwrap();
+
+        assert!(Arc::ptr_eq(&x, &arc_task1));
+
+        assert_eq!(arc_task1.state(),ScheduleState::Queued);
+
+        let mutex = scheduler.state.lock().unwrap();
+        assert_eq!(mutex.lifecycle,SchedulerLifecycle::ShuttingDown);
+        assert!(mutex.ready_queue.is_empty());
+        assert_eq!(mutex.active_task_registry.len(),1);
+    }
+
+    #[test]
+    fn test_wait_for_task_blocks_during_shutdown(){
+        let scheduler = Arc::new(Scheduler::new());
+
+        let task1= create_task(1,&scheduler);   
+        let arc_task1 = Arc::new(task1);
+
+        let result =scheduler.register_task(arc_task1.clone());
+        assert_eq!(result,Ok(()));
+
+        assert!(scheduler.initiate_shutdown());
+
+        let (tx,rx) = mpsc::channel::<Option<Arc<Task>>>();
+        let cloned_scheduler = scheduler.clone();
+        let handle = thread::spawn(move||{  
+            let x=cloned_scheduler.wait_for_task();
+            tx.send(x).unwrap()
+        });
+
+        let y = rx.recv_timeout(Duration::from_secs(1));
+        assert!(y.is_err());
+
+        let waker = TaskWaker::create_waker(&arc_task1);
+        waker.wake_by_ref();
+        
+        let y = rx.recv_timeout(Duration::from_secs(1)).unwrap().unwrap();
+        assert!(Arc::ptr_eq(&y, &arc_task1));
+
+        handle.join().unwrap();
+
+        let mutex = scheduler.state.lock().unwrap();
+        assert_eq!(mutex.lifecycle,SchedulerLifecycle::ShuttingDown);
+        assert!(mutex.ready_queue.is_empty());
+        assert_eq!(mutex.active_task_registry.len(),1);
+    }
+
+    #[test]
+    fn test_wait_for_task_after_final_task_removal(){
+        let scheduler = Arc::new(Scheduler::new());
+        let future = future::ready(());
+
+        let weak = Arc::downgrade(&scheduler);
+        
+        let task1 =Task::new(future.clone(), Id(1), weak.clone());
+        let arc_task1 = Arc::new(task1);
+
+        let result =scheduler.register_task(arc_task1.clone());
+        assert_eq!(result,Ok(()));
+
+        let waker = TaskWaker::create_waker(&arc_task1);
+        waker.wake_by_ref();
+
+        assert!(scheduler.initiate_shutdown());
+
+        let t = scheduler.wait_for_task().unwrap();
+
+        let mut cx= Context::from_waker(&waker);
+        let x =t.poll_future(&mut cx);
+        assert_eq!(x,TaskPollResult::Completed);
+
+        assert!(scheduler.remove_completed_task(&t));
+
+        let x= scheduler.wait_for_task();
+        assert!(x.is_none());
+
+        let mutex = scheduler.state.lock().unwrap();
+        assert_eq!(mutex.lifecycle,SchedulerLifecycle::Stopped);
+        assert!(mutex.ready_queue.is_empty());
+        assert!(mutex.active_task_registry.is_empty());
+    }
+
+    #[test]
+    fn test_shutdown_unblocks_waiting_workers(){
+        let scheduler = Arc::new(Scheduler::new());
+        let barrier = Arc::new(Barrier::new(4));
+        let (tx,rx) = mpsc::channel::<Option<Arc<Task>>>();
+
+        let mut handles =vec![];
+        for _ in 0..3{
+            let cloned_scheduler=scheduler.clone();
+            let tx1=tx.clone();
+            let c= barrier.clone();
+            let h=thread::spawn(move ||{
+                c.wait();
+                let x=cloned_scheduler.wait_for_task();
+                tx1.send(x).unwrap();
+            });
+            handles.push(h);
+        }
+        barrier.wait();
+        let r = rx.recv_timeout(Duration::from_secs(1));
+        assert!(r.is_err());
+
+        assert!(scheduler.initiate_shutdown());
+
+        let r = rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert!(r.is_none());
+
+        let r = rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert!(r.is_none());
+
+        let r = rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert!(r.is_none());
+
+        for h in handles{
+            h.join().unwrap();
+        }
+
+        let mutex = scheduler.state.lock().unwrap();
+        assert_eq!(mutex.lifecycle,SchedulerLifecycle::Stopped);
+        assert!(mutex.ready_queue.is_empty());
+        assert!(mutex.active_task_registry.is_empty());
+    }
+
+    #[test]
+    fn test_final_task_removal_unblocks_waiting_workers(){
+        let scheduler = Arc::new(Scheduler::new());
+        let future = future::ready(());
+
+        let weak = Arc::downgrade(&scheduler);
+        
+        let task1 =Task::new(future.clone(), Id(1), weak.clone());
+        let arc_task1 = Arc::new(task1);
+
+        let result =scheduler.register_task(arc_task1.clone());
+        assert_eq!(result,Ok(()));
+
+        let waker = TaskWaker::create_waker(&arc_task1);
+        waker.wake_by_ref();
+
+        assert!(scheduler.initiate_shutdown());
+
+        let t = scheduler.pop_task().unwrap();
+        let mut cx= Context::from_waker(&waker);
+        let x =t.poll_future(&mut cx);
+        assert_eq!(x,TaskPollResult::Completed);
+
+        let barrier = Arc::new(Barrier::new(4));
+        let (tx,rx) = mpsc::channel::<Option<Arc<Task>>>();
+
+        let mut handles =vec![];
+        for _ in 0..3{
+            let cloned_scheduler=scheduler.clone();
+            let tx1=tx.clone();
+            let c= barrier.clone();
+            let h=thread::spawn(move ||{
+                c.wait();
+                let x=cloned_scheduler.wait_for_task();
+                tx1.send(x).unwrap();
+            });
+            handles.push(h);
+        }
+        barrier.wait();
+
+        assert!(scheduler.remove_completed_task(&arc_task1));
+
+        let r = rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert!(r.is_none());
+
+        let r = rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert!(r.is_none());
+
+        let r = rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert!(r.is_none());
+
+        for h in handles{
+            h.join().unwrap();
+        }
+
+        let mutex = scheduler.state.lock().unwrap();
+        assert_eq!(mutex.lifecycle,SchedulerLifecycle::Stopped);
+        assert!(mutex.ready_queue.is_empty());
+        assert!(mutex.active_task_registry.is_empty());
+    }
+
+    #[test]
+    fn test_concurrent_shutdown_requests(){
+        let scheduler = Arc::new(Scheduler::new());
+        let barrier = Arc::new(Barrier::new(4));
+
+        let mut handles =vec![];
+        for _ in 0..3{
+            let cloned_scheduler=scheduler.clone();
+            let c= barrier.clone();
+            let h=thread::spawn(move ||{
+                c.wait();
+                let x=cloned_scheduler.initiate_shutdown();
+                x
+            });
+            handles.push(h);
+        }
+        barrier.wait();
+
+        let mut results = vec![];
+
+        for h in handles{
+            results.push(h.join().unwrap());
+        }
+
+        assert_eq!(results.iter().filter(|&&x|x).count(),1);
+        assert_eq!(results.iter().filter(|&&x|!x).count(),2);
+        let mutex = scheduler.state.lock().unwrap();
+        assert_eq!(mutex.lifecycle,SchedulerLifecycle::Stopped);
+        assert!(mutex.ready_queue.is_empty());
+        assert!(mutex.active_task_registry.is_empty());
+    }
+
+    #[test]
+    fn test_concurrent_registration_and_shutdown(){
+        let scheduler = Arc::new(Scheduler::new());
+
+        let task1= create_task(1,&scheduler);   
+        let arc_task1 = Arc::new(task1);
+
+        let barrier = Arc::new(Barrier::new(3));
+        let cb=barrier.clone();
+        let cb2=barrier.clone();
+        let cs= scheduler.clone();
+        let cs2= scheduler.clone();
+        let ct= arc_task1.clone();
+        let handle1= thread::spawn(move ||{
+            cb.wait();
+            cs.register_task(ct)
+        });
+        let handle2= thread::spawn(move ||{
+            cb2.wait();
+            cs2.initiate_shutdown()
+        });
+        barrier.wait();
+
+        let r1=handle1.join().unwrap();
+        let r2=handle2.join().unwrap();
+
+        assert!(r2);
+
+        let state = scheduler.state.lock().unwrap();
+
+        match r1{
+            Ok(x)=>{
+                assert_eq!(state.lifecycle,SchedulerLifecycle::ShuttingDown);
+                assert_eq!(state.active_task_registry.len(),1);
+                assert!(state.ready_queue.is_empty());
+            },
+            Err(e)=>{
+                assert_eq!(e,RegisterTaskError::SchedulerNotRunning);
+                assert_eq!(state.lifecycle,SchedulerLifecycle::Stopped);
+                assert!(state.active_task_registry.is_empty());
+                assert!(state.ready_queue.is_empty());
+            }
+        }
     }
 }
