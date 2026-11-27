@@ -35,6 +35,17 @@ impl Executor {
             }
         }
     }
+
+    pub(crate) fn run_once(&self)->bool{
+        let opt_task = self.scheduler.pop_task();
+        let task = match opt_task{
+            Some(t)=>t,
+            None=>return false
+        };
+        let result=self.poll_task(&task);
+        self.handle_poll_result(task, result);
+        true
+    }
 }
 
 #[cfg(test)]
