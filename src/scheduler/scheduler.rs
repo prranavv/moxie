@@ -110,12 +110,15 @@ impl Scheduler {
         true
     }
 
-    pub(crate) fn wait_for_task(&self)->Arc<Task>{
+    pub(crate) fn wait_for_task(&self)->Option<Arc<Task>>{
         let mutex = self.state.lock().unwrap();
-        let mut mutex = self.task_available.wait_while(mutex,|x|{x.ready_queue.is_empty()}).unwrap();
+        let mut mutex = self.task_available.wait_while(mutex,|x|{x.ready_queue.is_empty() && x.lifecycle!=SchedulerLifecycle::Stopped}).unwrap();
+        if mutex.lifecycle==SchedulerLifecycle::Stopped{
+            return None;
+        }
         let task = mutex.ready_queue.pop_front().unwrap();
         drop(mutex);
-        task
+        Some(task)
     }
 
     pub(crate) fn initiate_shutdown(&self)->bool{
@@ -2863,7 +2866,7 @@ mod tests{
         assert!(x);
 
         assert_eq!(arc_task1.state(),ScheduleState::Queued);
-        let t = scheduler.wait_for_task();
+        let t = scheduler.wait_for_task().unwrap();
         assert_eq!(arc_task1.state(),ScheduleState::Queued);
         assert!(Arc::ptr_eq(&t, &arc_task1));
         assert!(scheduler.pop_task().is_none())
@@ -2884,7 +2887,7 @@ mod tests{
         let cloned_scheduler=scheduler.clone();
         let handle=thread::spawn(move ||{
             cloned_barrier.wait();
-            let t = cloned_scheduler.wait_for_task();
+            let t = cloned_scheduler.wait_for_task().unwrap();
             tx.send(t).unwrap()
         });
         barrier.wait();
@@ -2940,7 +2943,7 @@ mod tests{
         let cloned_scheduler=scheduler.clone();
         let handle=thread::spawn(move ||{
             cloned_barrier.wait();
-            let t = cloned_scheduler.wait_for_task();
+            let t = cloned_scheduler.wait_for_task().unwrap();
             tx.send(t).unwrap()
         });
         barrier.wait();
@@ -2976,7 +2979,7 @@ mod tests{
         let cloned_scheduler=scheduler.clone();
         let handle=thread::spawn(move ||{
             cloned_barrier.wait();
-            let t = cloned_scheduler.wait_for_task();
+            let t = cloned_scheduler.wait_for_task().unwrap();
             tx.send(t).unwrap()
         });
         barrier.wait();
@@ -3033,9 +3036,9 @@ mod tests{
         let result = scheduler.schedule_task(arc_task2.clone());
         assert!(result);
 
-        let t3 = scheduler.wait_for_task();
-        let t1 = scheduler.wait_for_task();
-        let t2 = scheduler.wait_for_task();
+        let t3 = scheduler.wait_for_task().unwrap();
+        let t1 = scheduler.wait_for_task().unwrap();
+        let t2 = scheduler.wait_for_task().unwrap();
 
         assert!(Arc::ptr_eq(&t3, &arc_task3));
         assert!(Arc::ptr_eq(&t1, &arc_task1));
@@ -3202,14 +3205,14 @@ mod tests{
         let (tx,rx) = mpsc::channel();
         let cloned_scheduler=scheduler.clone();
         let handle=thread::spawn(move ||{
-            let t = cloned_scheduler.wait_for_task();
+            let t = cloned_scheduler.wait_for_task().unwrap();
             assert!(Arc::ptr_eq(&t, &cloned_task));
             let w = TaskWaker::create_waker(&t);
             let mut cx = Context::from_waker(&w);
             let r=t.poll_future(&mut cx);
             assert_eq!(r,TaskPollResult::Waiting);
             tx.send(r).unwrap();
-            let t = cloned_scheduler.wait_for_task();
+            let t = cloned_scheduler.wait_for_task().unwrap();
             assert!(Arc::ptr_eq(&t, &cloned_task));
             let r =t.poll_future(&mut cx);
             assert_eq!(r,TaskPollResult::Completed);
