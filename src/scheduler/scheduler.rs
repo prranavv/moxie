@@ -22,7 +22,9 @@ impl Scheduler {
     pub(crate) fn register_task(&self,task:Arc<Task>)->Result<(),RegisterTaskError>{
         let mut scheduler_state_mutex = self.state.lock().unwrap();
         let task_id= task.id();
-
+        if scheduler_state_mutex.lifecycle!=SchedulerLifecycle::Running{
+            return Err(RegisterTaskError::SchedulerNotRunning);
+        }
         let entry = scheduler_state_mutex.active_task_registry.entry(task_id);
         match entry{
             Entry::Vacant(entry)=>{
