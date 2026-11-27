@@ -14,4 +14,8 @@ impl Worker {
         });
         Self{handle}
     }
+
+    pub(crate) fn join(self)->thread::Result<()>{
+        self.handle.join()
+    }
 }
