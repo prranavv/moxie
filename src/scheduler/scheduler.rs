@@ -1,10 +1,11 @@
 use std::{collections::{HashMap, VecDeque, hash_map::Entry}, sync::{Arc, Condvar, Mutex}};
 
-use crate::{scheduler::{active_task_registry::ActiveTaskRegistry, error::RegisterTaskError}, task::{scheduling_state::ScheduleState, task::Task}};
+use crate::{scheduler::{active_task_registry::ActiveTaskRegistry, error::RegisterTaskError, lifecycle::SchedulerLifecyle}, task::{scheduling_state::ScheduleState, task::Task}};
 
 pub struct SchedulerState{
     ready_queue:VecDeque<Arc<Task>>,
-    active_task_registry: ActiveTaskRegistry
+    active_task_registry: ActiveTaskRegistry,
+    lifecycle: SchedulerLifecyle
 }
 
 pub struct Scheduler{
@@ -14,7 +15,7 @@ pub struct Scheduler{
 
 impl Scheduler {
     pub(crate) fn new()->Self{
-        let scheduler_state = SchedulerState{ready_queue:VecDeque::new(),active_task_registry:HashMap::new()};
+        let scheduler_state = SchedulerState{ready_queue:VecDeque::new(),active_task_registry:HashMap::new(),lifecycle: SchedulerLifecyle::Running};
         Scheduler { state: Mutex::new(scheduler_state),task_available: Condvar::new() }
     }
 
