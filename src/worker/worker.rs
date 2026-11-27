@@ -24,14 +24,14 @@ impl Worker {
 mod tests{
     use std::{future::{self, poll_fn}, sync::{Arc, Mutex, mpsc}, task::{Poll, Waker}, thread, time::{Duration, Instant}};
 
-use crate::{executor::worker::Worker, scheduler::scheduler::Scheduler, task::{id::Id, task::Task}, task_waker::TaskWaker};
+use crate::{scheduler::scheduler::Scheduler, task::{id::Id, task::Task}, task_waker::TaskWaker, worker::worker::Worker};
 
 
     #[test]
     fn test_worker_scheduler_ownership(){
         let scheduler=Arc::new(Scheduler::new());
         assert_eq!(Arc::strong_count(&scheduler),1);
-    
+        
         let w=Worker::spawn(scheduler.clone());
         assert_eq!(Arc::strong_count(&scheduler),2);
 
