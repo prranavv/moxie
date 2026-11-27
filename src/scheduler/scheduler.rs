@@ -111,6 +111,24 @@ impl Scheduler {
         drop(mutex);
         task
     }
+
+    pub(crate) fn initiate_shutdown(&self)->bool{
+        let mut mutex = self.state.lock().unwrap();
+        let lifecycle = mutex.lifecycle;
+        if lifecycle!=SchedulerLifecycle::Running{
+            return false;
+        };
+
+        if mutex.active_task_registry.is_empty(){
+            mutex.lifecycle=SchedulerLifecycle::Stopped;
+        }else{
+            mutex.lifecycle=SchedulerLifecycle::ShuttingDown;
+        };
+        drop(mutex);
+
+        self.task_available.notify_all();
+        true
+    }
 }
 
 #[cfg(test)]
