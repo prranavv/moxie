@@ -233,4 +233,163 @@ mod tests{
         assert!(x);
     }
     
+    #[test]
+    fn test_executor_handle_poll_result_completed(){
+        let scheduler = Arc::new(Scheduler::new());
+        let clone = scheduler.clone();
+        let executor = Executor::new(clone);
+        let future = future::ready(());
+
+        let weak = Arc::downgrade(&scheduler);
+        
+        let task =Task::new(future, Id(1), weak.clone());
+        let arc_task1 = Arc::new(task);
+        let weak_task = Arc::downgrade(&arc_task1);
+
+        let result =scheduler.register_task(arc_task1.clone());
+        assert_eq!(result,Ok(()));
+
+        let waker1 = TaskWaker::create_waker(&arc_task1);
+        waker1.wake_by_ref();
+
+        let t =  scheduler.pop_task().unwrap();
+        assert!(Arc::ptr_eq(&t, &arc_task1));
+
+        let x = executor.poll_task(&t);
+
+        assert_eq!(x,TaskPollResult::Completed);
+        assert_eq!(arc_task1.state(),ScheduleState::Completed);
+
+        drop(arc_task1);
+
+        executor.handle_poll_result(t, x);
+
+        assert!(weak_task.upgrade().is_none());
+        assert!(scheduler.pop_task().is_none());
+    }
+
+    #[test]
+    fn test_executor_handle_poll_result_waiting(){
+        let scheduler = Arc::new(Scheduler::new());
+        let clone = scheduler.clone();
+        let executor = Executor::new(clone);
+        let future = future::pending();
+
+        let weak = Arc::downgrade(&scheduler);
+        
+        let task =Task::new(future, Id(1), weak.clone());
+        let arc_task1 = Arc::new(task);
+        let weak_task = Arc::downgrade(&arc_task1);
+
+        let result =scheduler.register_task(arc_task1.clone());
+        assert_eq!(result,Ok(()));
+
+        let waker1 = TaskWaker::create_waker(&arc_task1);
+        waker1.wake_by_ref();
+
+        let t =  scheduler.pop_task().unwrap();
+        assert!(Arc::ptr_eq(&t, &arc_task1));
+
+        let x = executor.poll_task(&t);
+
+        assert_eq!(x,TaskPollResult::Waiting);
+        assert_eq!(arc_task1.state(),ScheduleState::Waiting);
+
+        drop(arc_task1);
+        assert_eq!(Arc::strong_count(&t),2);
+
+        executor.handle_poll_result(t, x);
+        assert_eq!(weak_task.strong_count(), 1);
+
+        assert!(scheduler.pop_task().is_none());
+    
+        let t = weak_task.upgrade().unwrap();
+        assert_eq!(t.state(),ScheduleState::Waiting);
+    }
+
+    #[test]
+    fn test_executor_handle_poll_result_requeue(){
+        let mut poll_count=0;
+        let future=poll_fn(move |cx|{
+            if poll_count==1{
+                return Poll::Ready(())
+            }
+            cx.waker().wake_by_ref();
+            poll_count+=1;
+            Poll::Pending
+        });
+
+        let scheduler = Arc::new(Scheduler::new());
+        let clone = scheduler.clone();
+        let executor = Executor::new(clone);
+
+        let weak = Arc::downgrade(&scheduler);
+        
+        let task =Task::new(future, Id(1), weak.clone());
+        let arc_task1 = Arc::new(task);
+        let weak_task = Arc::downgrade(&arc_task1);
+
+        let result =scheduler.register_task(arc_task1.clone());
+        assert_eq!(result,Ok(()));
+
+        let waker1 = TaskWaker::create_waker(&arc_task1);
+        waker1.wake_by_ref();
+
+        let t =  scheduler.pop_task().unwrap();
+        assert!(Arc::ptr_eq(&t, &arc_task1));
+
+        let x = executor.poll_task(&t);
+
+        assert_eq!(x,TaskPollResult::Requeue);
+        assert_eq!(arc_task1.state(),ScheduleState::Queued);
+
+        assert!(scheduler.pop_task().is_none());
+
+        drop(arc_task1);
+        assert_eq!(Arc::strong_count(&t), 2);
+
+        executor.handle_poll_result(t, x);
+        assert_eq!(weak_task.strong_count(),2);
+
+        let upgrade = weak_task.upgrade().unwrap();
+        let t =  scheduler.pop_task().unwrap();
+        assert!(Arc::ptr_eq(&t, &upgrade));
+        drop(upgrade);
+
+        let x = executor.poll_task(&t);
+
+        assert_eq!(x,TaskPollResult::Completed);
+        assert_eq!(t.state(),ScheduleState::Completed);
+
+        executor.handle_poll_result(t, x);
+
+        assert!(scheduler.pop_task().is_none());
+        assert!(weak_task.upgrade().is_none());
+    }
+
+    #[test]
+    #[should_panic(expected = "Executor invariant violated: polling a retrieved task was rejected")]
+    fn test_executor_handle_poll_result_rejected(){
+        let scheduler = Arc::new(Scheduler::new());
+        let clone = scheduler.clone();
+        let executor = Executor::new(clone);
+        let future = future::ready(());
+
+        let weak = Arc::downgrade(&scheduler);
+        
+        let task =Task::new(future, Id(1), weak.clone());
+        let arc_task1 = Arc::new(task);
+
+        let result =scheduler.register_task(arc_task1.clone());
+        assert_eq!(result,Ok(()));
+
+        let x = executor.poll_task(&arc_task1);
+
+        assert_eq!(x,TaskPollResult::Rejected);
+        assert_eq!(arc_task1.state(),ScheduleState::Waiting);
+
+        assert!(scheduler.pop_task().is_none());
+
+        executor.handle_poll_result(arc_task1, x);
+    }
 }
