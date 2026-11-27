@@ -50,6 +50,13 @@ impl Executor {
     pub(crate) fn run_until_idle(&self){
         while self.run_once(){}
     }
+
+    pub(crate) fn run(&self){
+        while let Some(t) = self.scheduler.wait_for_task() {
+            let result=self.poll_task(&t);
+            self.handle_poll_result(t, result);
+        }
+    }
 }
 
 #[cfg(test)]
