@@ -403,4 +403,191 @@ mod tests{
 
         executor.handle_poll_result(arc_task1, x);
     }
+    #[test]
+    fn test_executor_run_once_empty_queue(){
+        let scheduler = Arc::new(Scheduler::new());
+        let clone = scheduler.clone();
+        let executor = Executor::new(clone);
+        let result = executor.run_once();
+        assert!(!result);
+        assert!(scheduler.pop_task().is_none());
+    }
+
+    #[test]
+    fn test_executor_run_once_completed(){
+        let scheduler = Arc::new(Scheduler::new());
+        let clone = scheduler.clone();
+        let executor = Executor::new(clone);
+        let future = future::ready(());
+
+        let weak = Arc::downgrade(&scheduler);
+        
+        let task =Task::new(future, Id(1), weak.clone());
+        let arc_task1 = Arc::new(task);
+        let weak_task = Arc::downgrade(&arc_task1);
+
+        let result =scheduler.register_task(arc_task1.clone());
+        assert_eq!(result,Ok(()));
+
+        let waker1 = TaskWaker::create_waker(&arc_task1);
+        waker1.wake_by_ref();
+
+        drop(arc_task1);
+        let x = executor.run_once();
+        assert!(x);
+
+        assert!(weak_task.upgrade().is_none());
+        assert!(scheduler.pop_task().is_none());
+
+        let x = executor.run_once();
+        assert!(!x);
+    }
+
+    #[test]
+    fn test_executor_run_once_waiting(){
+        let scheduler = Arc::new(Scheduler::new());
+        let clone = scheduler.clone();
+        let executor = Executor::new(clone);
+        let future = future::pending();
+
+        let weak = Arc::downgrade(&scheduler);
+        
+        let task =Task::new(future, Id(1), weak.clone());
+        let arc_task1 = Arc::new(task);
+        let weak_task = Arc::downgrade(&arc_task1);
+
+        let result =scheduler.register_task(arc_task1.clone());
+        assert_eq!(result,Ok(()));
+
+        let waker1 = TaskWaker::create_waker(&arc_task1);
+        waker1.wake_by_ref();
+
+        drop(arc_task1);
+        let x = executor.run_once();
+        assert!(x);
+
+        let t = weak_task.upgrade().unwrap();
+        assert_eq!(t.state(),ScheduleState::Waiting);
+        drop(t);
+
+        assert!(scheduler.pop_task().is_none());
+
+        let x = executor.run_once();
+        assert!(!x);
+
+        assert!(weak_task.upgrade().is_some())
+    }
+    #[test]
+    fn test_executor_run_once_requeue(){
+        let mut poll_count=0;
+        let future=poll_fn(move |cx|{
+            if poll_count==1{
+                return Poll::Ready(())
+            }
+            cx.waker().wake_by_ref();
+            poll_count+=1;
+            Poll::Pending
+        });
+
+        let scheduler = Arc::new(Scheduler::new());
+        let clone = scheduler.clone();
+        let executor = Executor::new(clone);
+
+        let weak = Arc::downgrade(&scheduler);
+        
+        let task =Task::new(future, Id(1), weak.clone());
+        let arc_task1 = Arc::new(task);
+        let weak_task = Arc::downgrade(&arc_task1);
+
+        let result =scheduler.register_task(arc_task1.clone());
+        assert_eq!(result,Ok(()));
+
+        let waker1 = TaskWaker::create_waker(&arc_task1);
+        waker1.wake_by_ref();
+
+        drop(arc_task1);
+        let x = executor.run_once();
+        assert!(x);
+
+        let t = weak_task.upgrade().unwrap();
+        assert_eq!(t.state(),ScheduleState::Queued);
+        drop(t);
+
+        let x = executor.run_once();
+        assert!(x);
+
+        assert!(weak_task.upgrade().is_none());
+
+        assert!(scheduler.pop_task().is_none());
+
+        let x = executor.run_once();
+        assert!(!x);
+    }
+
+    #[test]
+    fn test_executor_run_once_multiple_tasks(){
+        let scheduler = Arc::new(Scheduler::new());
+        let clone = scheduler.clone();
+        let executor = Executor::new(clone);
+        let future = future::ready(());
+
+        let weak = Arc::downgrade(&scheduler);
+        
+        let task =Task::new(future.clone(), Id(1), weak.clone());
+        let arc_task1 = Arc::new(task);
+        let weak_task1 = Arc::downgrade(&arc_task1);
+
+        let task2 =Task::new(future.clone(), Id(2), weak.clone());
+        let arc_task2 = Arc::new(task2);
+        let weak_task2 = Arc::downgrade(&arc_task2);
+
+        let task3 =Task::new(future, Id(3), weak.clone());
+        let arc_task3 = Arc::new(task3);
+        let weak_task3 = Arc::downgrade(&arc_task3);
+
+        let result =scheduler.register_task(arc_task1.clone());
+        assert_eq!(result,Ok(()));
+
+        let result =scheduler.register_task(arc_task2.clone());
+        assert_eq!(result,Ok(()));
+
+        let result =scheduler.register_task(arc_task3.clone());
+        assert_eq!(result,Ok(()));
+
+        let waker1 = TaskWaker::create_waker(&arc_task1);
+        waker1.wake_by_ref();
+
+        let waker2 = TaskWaker::create_waker(&arc_task2);
+        waker2.wake_by_ref();
+
+        let waker3 = TaskWaker::create_waker(&arc_task3);
+        waker3.wake_by_ref();
+
+        drop(arc_task1);
+        drop(arc_task2);
+        drop(arc_task3);
+
+        let x = executor.run_once();
+        assert!(x);
+        assert!(weak_task1.upgrade().is_none());
+        assert!(weak_task2.upgrade().is_some());
+        assert!(weak_task3.upgrade().is_some());
+
+        let x = executor.run_once();
+        assert!(x);
+        assert!(weak_task2.upgrade().is_none());
+        assert!(weak_task1.upgrade().is_none());
+        assert!(weak_task3.upgrade().is_some());
+
+        let x = executor.run_once();
+        assert!(x);
+        assert!(weak_task3.upgrade().is_none());
+        assert!(weak_task2.upgrade().is_none());
+        assert!(weak_task1.upgrade().is_none());
+
+        let x = executor.run_once();
+        assert!(!x);
+
+        assert!(scheduler.pop_task().is_none());
+    }
 }
