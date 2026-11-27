@@ -46,6 +46,10 @@ impl Executor {
         self.handle_poll_result(task, result);
         true
     }
+
+    pub(crate) fn run_until_idle(&self){
+        while self.run_once(){}
+    }
 }
 
 #[cfg(test)]
