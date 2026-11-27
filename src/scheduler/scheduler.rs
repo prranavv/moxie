@@ -77,6 +77,12 @@ impl Scheduler {
             return false
         };
         state.active_task_registry.remove(&task.id());
+
+        if state.lifecycle==SchedulerLifecycle::ShuttingDown && state.active_task_registry.is_empty(){
+            state.lifecycle=SchedulerLifecycle::Stopped;
+            drop(state);
+            self.task_available.notify_all();
+        }
         true
     }
 
