@@ -40,8 +40,8 @@ impl WorkerPool {
 
 #[cfg(test)]
 mod tests{
-    use std::{collections::HashSet, future::poll_fn, sync::{Arc, mpsc}, task::Poll, thread::{self, ThreadId}, time::Duration}; 
-    use crate::{scheduler::scheduler::Scheduler, task::{id::Id, task::Task}, task_waker::TaskWaker, worker::worker_pool::WorkerPool};
+    use std::{collections::HashSet, future::{self, poll_fn}, sync::{Arc, Barrier, atomic::{AtomicUsize, Ordering}, mpsc}, task::Poll, thread::{self, ThreadId}, time::{Duration, Instant}}; 
+    use crate::{scheduler::{error::RegisterTaskError, scheduler::Scheduler}, task::{id::Id, scheduling_state::ScheduleState, task::Task}, task_waker::TaskWaker, worker::worker_pool::WorkerPool};
 
     #[test]
     fn test_worker_pool_scheduler_ownership(){
@@ -201,6 +201,601 @@ mod tests{
         assert!(weak3.upgrade().is_none());
         assert!(weak4.upgrade().is_none());
         assert_eq!(Arc::strong_count(&scheduler),1);
+    }
+
+    #[test]
+    fn test_worker_pool_concurrent_wakes_during_poll(){
+        let active_polls = Arc::new(AtomicUsize::new(0));
+        let total_polls = Arc::new(AtomicUsize::new(0));
+
+        let scheduler = Arc::new(Scheduler::new());
+        assert_eq!(Arc::strong_count(&scheduler),1);
+
+        let worker_pool = WorkerPool::new(scheduler.clone(), 4);
+        assert_eq!(Arc::strong_count(&scheduler),6);
+
+        let (poll_tx, poll_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+
+        let ca = active_polls.clone();
+        let ct = total_polls.clone();
+        let future =  poll_fn(move |cx|{
+            let previous=ca.fetch_add(1, Ordering::SeqCst);
+            assert_eq!(previous,0);
+            let waker = cx.waker().clone();
+            let poll_number = ct.fetch_add(1, Ordering::SeqCst);
+            
+            if poll_number==1{
+                ca.fetch_sub(1, Ordering::SeqCst);
+                ca.load(Ordering::SeqCst);
+                return Poll::Ready(())
+            }
+            poll_tx.send(waker).unwrap();
+            release_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            ca.fetch_sub(1, Ordering::SeqCst);
+            ca.load(Ordering::SeqCst);
+            return Poll::Pending
+        });
+
+        let weak = Arc::downgrade(&scheduler);
+
+        let task =Task::new(future, Id(1), weak.clone());
+        let arc_task1 = Arc::new(task);
+        let weak1= Arc::downgrade(&arc_task1);
+
+        let result =scheduler.register_task(arc_task1.clone());
+        assert_eq!(result,Ok(()));
+
+        let waker1 = TaskWaker::create_waker(&arc_task1);
+        waker1.wake_by_ref();
+
+        drop(arc_task1);
+
+        let mut handles = vec![];
+        let cwa = poll_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        for _ in 0..4{
+            let cw=cwa.clone(); 
+            let h = thread::spawn(move ||{
+                for _ in 0..100{
+                    cw.wake_by_ref();
+                }
+            });
+            handles.push(h);
+        }
+
+        for h in handles{
+            h.join().unwrap();
+        }
+
+        assert_eq!(active_polls.load(Ordering::SeqCst), 1);
+        assert_eq!(total_polls.load(Ordering::SeqCst), 1);
+
+        release_tx.send(()).unwrap();
+
+        let start =  Instant::now();
+
+        while weak1.upgrade().is_some(){
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "Task was not released within the timeout"
+            );
+
+            thread::sleep(Duration::from_millis(1));
+        }
+
+        worker_pool.shutdown().unwrap();
+
+        assert_eq!(total_polls.load(Ordering::SeqCst), 2);
+        assert_eq!(active_polls.load(Ordering::SeqCst), 0);
+        assert!(weak1.upgrade().is_none());
+        assert_eq!(Arc::strong_count(&scheduler), 1);
+    }
+
+    #[test]
+    fn test_worker_pool_concurrent_wakes_of_waiting_task(){
+        let active_polls = Arc::new(AtomicUsize::new(0));
+        let total_polls = Arc::new(AtomicUsize::new(0));
+
+        let scheduler = Arc::new(Scheduler::new());
+        assert_eq!(Arc::strong_count(&scheduler),1);
+
+        let worker_pool = WorkerPool::new(scheduler.clone(), 4);
+        assert_eq!(Arc::strong_count(&scheduler),6);
+
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+
+        let ca = active_polls.clone();
+        let ct = total_polls.clone();
+        let future =  poll_fn(move |_cx|{
+            let previous=ca.fetch_add(1, Ordering::SeqCst);
+            assert_eq!(previous,0);
+            let poll_number = ct.fetch_add(1, Ordering::SeqCst);
+            
+            if poll_number==1{
+                release_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                ca.fetch_sub(1, Ordering::SeqCst);
+                ca.load(Ordering::SeqCst);
+                return Poll::Ready(())
+            }
+            ca.fetch_sub(1, Ordering::SeqCst);
+            ca.load(Ordering::SeqCst);
+            return Poll::Pending
+        });
+        let weak = Arc::downgrade(&scheduler);
+
+        let task =Task::new(future, Id(1), weak.clone());
+        let arc_task1 = Arc::new(task);
+        let weak1= Arc::downgrade(&arc_task1);
+
+        let result =scheduler.register_task(arc_task1.clone());
+        assert_eq!(result,Ok(()));
+
+        let start =  Instant::now();
+
+        assert!(arc_task1.request_schedule());
+
+        while arc_task1.state()!=ScheduleState::Waiting || total_polls.load(Ordering::SeqCst) != 1{
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "Task was not released within the timeout"
+            );
+
+            thread::sleep(Duration::from_millis(1));
+        }
+
+        assert_eq!(arc_task1.state(), ScheduleState::Waiting);
+        assert_eq!(total_polls.load(Ordering::SeqCst), 1);
+        assert_eq!(active_polls.load(Ordering::SeqCst), 0);
+
+        let barrier = Arc::new(Barrier::new(4));
+
+        let mut handles = Vec::new();
+
+        for _ in 0..4{
+            let ct = arc_task1.clone();
+            let cb = barrier.clone();
+            let handle = thread::spawn(move||{
+                cb.wait();
+                ct.request_schedule()
+            });
+
+            handles.push(handle);
+        }
+
+        let mut results = vec![];
+        for h in handles{
+            results.push(h.join().unwrap());
+        }
+
+        let c= results.iter().filter(|&&x|x).count();
+        assert_eq!(c,1);
+
+        release_tx.send(()).unwrap();
+        drop(arc_task1);
+
+        let start =  Instant::now();
+
+        while weak1.upgrade().is_some(){
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "Task was not released within the timeout"
+            );
+
+            thread::sleep(Duration::from_millis(1));
+        }
+
+        worker_pool.shutdown().unwrap();
+
+        assert_eq!(total_polls.load(Ordering::SeqCst), 2);
+        assert_eq!(active_polls.load(Ordering::SeqCst), 0);
+        assert!(weak1.upgrade().is_none());
+        assert!(scheduler.pop_task().is_none());
+        assert_eq!(Arc::strong_count(&scheduler), 1);
+    }
+
+
+    #[test]
+    fn test_worker_pool_concurrent_scheduling_multiple_tasks(){
+        let scheduler = Arc::new(Scheduler::new());
+        assert_eq!(Arc::strong_count(&scheduler),1);
+
+        let worker_pool = WorkerPool::new(scheduler.clone(), 4);
+        assert_eq!(Arc::strong_count(&scheduler),6);
+
+        let mut tasks = Vec::with_capacity(16);
+        let mut weak_tasks = Vec::with_capacity(16);
+        let mut poll_counters = Vec::with_capacity(16);
+
+        for i in 0..16{
+            let total_polls = Arc::new(AtomicUsize::new(0));
+            let ct = total_polls.clone();
+            let future = poll_fn(move |_cx| {
+                let previous = ct.fetch_add(1, Ordering::SeqCst);
+                assert_eq!(previous, 0);
+                Poll::Ready(())
+            });
+            let weak = Arc::downgrade(&scheduler);
+
+            let task =Task::new(future, Id(i+1), weak.clone());
+            let arc_task1 = Arc::new(task);
+            let weak1= Arc::downgrade(&arc_task1);
+
+            let result =scheduler.register_task(arc_task1.clone());
+            assert_eq!(result,Ok(()));
+
+            tasks.push(arc_task1);
+            weak_tasks.push(weak1);
+            poll_counters.push(total_polls);
+        };
+        let barrier = Arc::new(Barrier::new(4));
+        let chunks = tasks.chunks(4);
+        let mut handles = Vec::new();
+        for chunk in chunks{
+            let group = chunk.to_vec();
+            let cb =barrier.clone();
+            let handle = thread::spawn(move ||{
+                cb.wait();
+                let mut result=0;
+                for t in group{
+                    let x=t.request_schedule();
+                    if x{
+                        result+=1;
+                    }
+                }
+                result
+            });
+            handles.push(handle);
+        }
+
+        let mut result=0;
+        for h in handles{
+            let x = h.join().unwrap();
+            result+=x;
+        }
+        assert_eq!(result,16);
+
+        drop(tasks);
+
+        let start =  Instant::now();
+
+        while weak_tasks.iter().any(|task|task.upgrade().is_some()){
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "Task was not released within the timeout"
+            );
+
+            thread::sleep(Duration::from_millis(1));
+        }
+
+        worker_pool.shutdown().unwrap();
+
+        for p in poll_counters{
+            assert_eq!(p.load(Ordering::SeqCst),1);
+        }
+
+        assert!(weak_tasks.iter().all(|task| task.upgrade().is_none()));
+        assert!(scheduler.pop_task().is_none());
+        assert_eq!(Arc::strong_count(&scheduler), 1);
+
+    }
+
+    #[test]
+    fn test_worker_pool_shutdown_with_waiting_tasks(){
+        let total_polls1 = Arc::new(AtomicUsize::new(0));
+        let total_polls2 = Arc::new(AtomicUsize::new(0));
+
+        let scheduler = Arc::new(Scheduler::new());
+        assert_eq!(Arc::strong_count(&scheduler),1);
+
+        let worker_pool = WorkerPool::new(scheduler.clone(), 4);
+        assert_eq!(Arc::strong_count(&scheduler),6);
+
+        let (poll_tx,poll_rx) = mpsc::channel();
+        let (poll_tx2,poll_rx2) = mpsc::channel();
+
+        let ct = total_polls1.clone();
+        let future =  poll_fn(move |cx|{
+            let waker = cx.waker().clone();
+            let poll_number = ct.fetch_add(1, Ordering::SeqCst);
+            
+            if poll_number==1{
+                return Poll::Ready(())
+            }
+            poll_tx.send(waker).unwrap();
+            return Poll::Pending
+        });
+
+        let ct2 = total_polls2.clone();
+        let future2 =  poll_fn(move |cx|{
+            let waker = cx.waker().clone();
+            let poll_number = ct2.fetch_add(1, Ordering::SeqCst);
+            
+            if poll_number==1{
+                return Poll::Ready(())
+            }
+            poll_tx2.send(waker).unwrap();
+            return Poll::Pending
+        });
+
+        let weak = Arc::downgrade(&scheduler);
+
+        let task =Task::new(future, Id(1), weak.clone());
+        let arc_task1 = Arc::new(task);
+        let weak1= Arc::downgrade(&arc_task1);
+
+        let task2 =Task::new(future2, Id(2), weak.clone());
+        let arc_task2 = Arc::new(task2);
+        let weak2= Arc::downgrade(&arc_task2);
+
+        let result =scheduler.register_task(arc_task1.clone());
+        assert_eq!(result,Ok(()));
+
+        let result =scheduler.register_task(arc_task2.clone());
+        assert_eq!(result,Ok(()));
+
+        assert!(arc_task1.request_schedule());
+        assert!(arc_task2.request_schedule());
+
+        let w = poll_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let w2 = poll_rx2.recv_timeout(Duration::from_secs(5)).unwrap();
+    
+        let start = Instant::now();
+
+        while arc_task1.state()!=ScheduleState::Waiting || arc_task2.state()!=ScheduleState::Waiting{
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "Task was not released within the timeout"
+            );
+
+            thread::sleep(Duration::from_millis(1));
+        }
+
+        assert_eq!(arc_task1.state(), ScheduleState::Waiting);
+        assert_eq!(arc_task2.state(), ScheduleState::Waiting);
+
+        assert_eq!(total_polls1.load(Ordering::SeqCst), 1);
+        assert_eq!(total_polls2.load(Ordering::SeqCst), 1);
+    
+        assert!(scheduler.initiate_shutdown());
+
+        let (completion_tx, completion_rx) = mpsc::channel::<()>();
+        let handle = thread::spawn(move ||{
+            worker_pool.shutdown().unwrap();
+            completion_tx.send(()).unwrap();
+        });
+
+        assert_eq!(
+            completion_rx.recv_timeout(Duration::from_millis(100)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        );
+
+        w.wake();
+        drop(arc_task1);
+
+        let start = Instant::now();
+
+        while weak1.upgrade().is_some(){
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "Task was not released within the timeout"
+            );
+
+            thread::sleep(Duration::from_millis(1));
+        }
+
+        assert_eq!(total_polls1.load(Ordering::SeqCst),2);
+
+        assert_eq!(total_polls2.load(Ordering::SeqCst), 1);
+
+        assert_eq!(arc_task2.state(), ScheduleState::Waiting);
+
+        assert_eq!(
+            completion_rx.recv_timeout(Duration::from_millis(100)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        );
+
+        w2.wake();
+        drop(arc_task2);
+
+        completion_rx.recv_timeout(Duration::from_secs(100)).unwrap();
+        handle.join().unwrap();
+
+        assert!(weak1.upgrade().is_none());
+        assert!(weak2.upgrade().is_none());
+
+        assert_eq!(total_polls1.load(Ordering::SeqCst), 2);
+        assert_eq!(total_polls2.load(Ordering::SeqCst), 2);
+
+        assert!(scheduler.pop_task().is_none());
+        assert_eq!(Arc::strong_count(&scheduler), 1);
+    }
+
+    #[test]
+    fn test_worker_pool_shutdown_during_active_polling(){
+        let total_polls1= Arc::new(AtomicUsize::new(0));
+        let (poll_tx_1,poll_rx_1) = mpsc::channel();
+        let (release_tx,release_rx) = mpsc::channel::<()>();
+        let c = total_polls1.clone();
+        let future1= poll_fn(move |cx|{
+            let waker = cx.waker().clone();
+            c.fetch_add(1, Ordering::SeqCst);
+            poll_tx_1.send(waker).unwrap();
+            release_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            Poll::Ready(())
+        });
+
+
+        let total_polls2 = Arc::new(AtomicUsize::new(0));
+
+        let scheduler = Arc::new(Scheduler::new());
+        assert_eq!(Arc::strong_count(&scheduler),1);
+
+        let worker_pool = WorkerPool::new(scheduler.clone(), 4);
+        assert_eq!(Arc::strong_count(&scheduler),6);
+
+        let (poll_tx_2, poll_rx_2) = mpsc::channel();
+        let (release_tx_2, release_rx_2) = mpsc::channel::<()>();
+
+        let ct = total_polls2.clone();
+        let future2 =  poll_fn(move |cx|{
+            let waker = cx.waker().clone();
+            let poll_number = ct.fetch_add(1, Ordering::SeqCst);
+            if poll_number==1{
+                return Poll::Ready(())
+            }
+            poll_tx_2.send(waker).unwrap();
+            release_rx_2.recv_timeout(Duration::from_secs(5)).unwrap();
+            return Poll::Pending
+        });
+
+        let weak = Arc::downgrade(&scheduler);
+
+        let task =Task::new(future1, Id(1), weak.clone());
+        let arc_task1 = Arc::new(task);
+        let weak1= Arc::downgrade(&arc_task1);
+
+        let task2 =Task::new(future2, Id(2), weak.clone());
+        let arc_task2 = Arc::new(task2);
+        let weak2= Arc::downgrade(&arc_task2);
+
+        let result =scheduler.register_task(arc_task1.clone());
+        assert_eq!(result,Ok(()));
+
+        let result =scheduler.register_task(arc_task2.clone());
+        assert_eq!(result,Ok(()));
+
+        assert!(arc_task1.request_schedule());
+        assert!(arc_task2.request_schedule());
+
+
+        let w = poll_rx_1.recv_timeout(Duration::from_secs(5)).unwrap();
+        let w2 = poll_rx_2.recv_timeout(Duration::from_secs(5)).unwrap();
+
+        assert_eq!(arc_task1.state(), ScheduleState::BeingPolled);
+        assert_eq!(arc_task2.state(), ScheduleState::BeingPolled);
+
+        assert_eq!(total_polls1.load(Ordering::SeqCst), 1);
+        assert_eq!(total_polls2.load(Ordering::SeqCst), 1);
+
+        assert!(scheduler.initiate_shutdown());
+
+        let (completion_tx, completion_rx) = mpsc::channel::<()>();
+        let handle = thread::spawn(move ||{
+            worker_pool.shutdown().unwrap();
+            completion_tx.send(()).unwrap();
+        });
+
+        assert_eq!(
+            completion_rx.recv_timeout(Duration::from_millis(100)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        );
+
+        release_tx.send(()).unwrap();
+        drop(arc_task1);
+
+        let start = Instant::now();
+
+        while weak1.upgrade().is_some(){
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "Task was not released within the timeout"
+            );
+
+            thread::sleep(Duration::from_millis(1));
+        }
+
+        assert_eq!(total_polls1.load(Ordering::SeqCst),1);
+        assert_eq!(
+            completion_rx.recv_timeout(Duration::from_millis(100)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        );
+        assert_eq!(total_polls2.load(Ordering::SeqCst), 1);
+        assert_eq!(arc_task2.state(),ScheduleState::BeingPolled);
+        w2.wake_by_ref();
+        assert_eq!(arc_task2.state(),ScheduleState::Notified);
+        release_tx_2.send(()).unwrap();
+
+
+        drop(arc_task2);
+
+        let shutdown_signal = completion_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        handle.join().unwrap();
+
+        assert_eq!(total_polls1.load(Ordering::SeqCst), 1);
+        assert_eq!(total_polls2.load(Ordering::SeqCst), 2);
+
+        assert!(weak1.upgrade().is_none());
+        assert!(weak2.upgrade().is_none());
+
+        assert!(scheduler.pop_task().is_none());
+        assert_eq!(Arc::strong_count(&scheduler), 1);
+    }
+   
+    #[test]
+    fn test_worker_pool_concurrent_registration_and_shutdown(){
+        let scheduler = Arc::new(Scheduler::new());
+        assert_eq!(Arc::strong_count(&scheduler),1);
+
+        let worker_pool = WorkerPool::new(scheduler.clone(), 4);
+        assert_eq!(Arc::strong_count(&scheduler),6);
+
+        let total_polls1= Arc::new(AtomicUsize::new(0));
+        let c = total_polls1.clone();
+        let future1= poll_fn(move |cx|{
+            let waker = cx.waker().clone();
+            let x=c.fetch_add(1, Ordering::SeqCst);
+            assert_eq!(x,0);
+            Poll::Ready(())
+        });
+
+        let weak = Arc::downgrade(&scheduler);
+
+        let task =Task::new(future1, Id(1), weak.clone());
+        let arc_task1 = Arc::new(task);
+        let weak1= Arc::downgrade(&arc_task1);
+
+        let barrier = Arc::new(Barrier::new(2));
+        let cb = barrier.clone();
+        let ct = arc_task1.clone();
+        let cs = scheduler.clone();
+        let handle1 = thread::spawn(move ||{
+            cb.wait();  
+            let result = cs.register_task(ct.clone());
+
+            if result.is_ok() {
+                assert!(ct.request_schedule());
+            }
+
+            result
+        });
+
+        let cb2 = barrier.clone();
+        let (completion_tx, completion_rx) = mpsc::channel::<()>();
+        let handle2=thread::spawn(move ||{
+            cb2.wait();
+            worker_pool.shutdown().unwrap();
+            completion_tx.send(()).unwrap();
+        });
+
+        let r=handle1.join().unwrap();
+
+        drop(arc_task1);
+        let shutdown_signal = completion_rx.recv_timeout(Duration::from_secs(6)).unwrap();
+        handle2.join().unwrap();
+
+        match r {
+            Ok(()) => {
+                assert_eq!(total_polls1.load(Ordering::SeqCst), 1);
+            }
+            Err(RegisterTaskError::SchedulerNotRunning) => {
+                assert_eq!(total_polls1.load(Ordering::SeqCst), 0);
+            }
+            Err(e) => panic!("Unexpected registration error: {:?}", e),
+        }
+
+        assert!(weak1.upgrade().is_none());
+        assert!(scheduler.pop_task().is_none());
+        assert_eq!(Arc::strong_count(&scheduler), 1);
 
     }
 }
