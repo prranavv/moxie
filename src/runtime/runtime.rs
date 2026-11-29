@@ -38,3 +38,38 @@ impl Runtime{
         }
     }
 }
+
+#[cfg(test)]
+mod tests{
+    use std::sync::Arc;
+    use crate::runtime::runtime::Runtime;
+
+
+    #[test]
+    fn test_runtime_ownership(){
+        let rt = Runtime::new(4);
+        assert_eq!(Arc::strong_count(&rt.scheduler),6);
+
+        let weak = Arc::downgrade(&rt.scheduler);
+
+        rt.shutdown().unwrap();
+
+        assert!(weak.upgrade().is_none())
+    }
+
+    #[test]
+    #[should_panic(expected = "Worker module: worker count must be greater than 0")]
+    fn test_runtime_zero_workers(){
+        let rt = Runtime::new(0);
+    }
+
+    #[test]
+    fn test_runtime_block_on_regression(){
+        let rt = Runtime::new(4);
+        let x=rt.block_on(async{
+            42
+        });
+        assert_eq!(x,42);
+        rt.shutdown().unwrap()
+    }
+}
