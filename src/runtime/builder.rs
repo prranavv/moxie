@@ -6,7 +6,9 @@ pub struct RuntimeBuilder{
 
 impl RuntimeBuilder {
     pub fn new()->Self{
-        let worker_count = available_parallelism().unwrap();
+        let worker_count = available_parallelism()
+                                .map(|count|count.get())
+                                .unwrap_or(1);
         Self { worker_count: worker_count.into() }
     }
 }
