@@ -1,11 +1,11 @@
 use std::{error::Error, fmt::Display};
 
 #[derive(Debug,PartialEq,Eq)]
-pub enum RuntimeError{
+pub enum RuntimeBuildError{
     InvalidWorkerCount
 }
 
-impl Display for RuntimeError{
+impl Display for RuntimeBuildError{
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self{
             Self::InvalidWorkerCount=>write!(f, "Worker count can't be zero")
@@ -13,4 +13,4 @@ impl Display for RuntimeError{
     }
 }
 
-impl Error for RuntimeError {}
+impl Error for RuntimeBuildError {}
