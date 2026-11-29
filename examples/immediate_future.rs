@@ -1,7 +1,7 @@
 use moxie::runtime::runtime::Runtime;
 
 fn main(){
-    Runtime::new().block_on(foo());
+    Runtime::new(4).block_on(foo());
 }
 
 
