@@ -11,4 +11,9 @@ impl RuntimeBuilder {
                                 .unwrap_or(1);
         Self { worker_count: worker_count.into() }
     }
+
+    pub fn worker_threads(mut self,worker_count: usize)->Self{
+        self.worker_count=worker_count;
+        self
+    }
 }
