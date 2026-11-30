@@ -1,5 +1,6 @@
 use std::{future::Future, pin::pin, sync::Arc, task::{Context, Poll, Waker}, thread};
 use crate::{scheduler::scheduler::Scheduler, waker::waker::ThreadWaker, worker::worker_pool::WorkerPool};
+
 pub struct Runtime{
     scheduler: Arc<Scheduler>,
     worker_pool:WorkerPool
@@ -60,7 +61,7 @@ mod tests{
     #[test]
     #[should_panic(expected = "Worker module: worker count must be greater than 0")]
     fn test_runtime_zero_workers(){
-        let rt = Runtime::new(0);
+        let _rt = Runtime::new(0);
     }
 
     #[test]

@@ -40,7 +40,7 @@ impl WorkerPool {
 
 #[cfg(test)]
 mod tests{
-    use std::{collections::HashSet, future::{self, poll_fn}, sync::{Arc, Barrier, atomic::{AtomicUsize, Ordering}, mpsc}, task::Poll, thread::{self, ThreadId}, time::{Duration, Instant}}; 
+    use std::{collections::HashSet, future::{poll_fn}, sync::{Arc, Barrier, atomic::{AtomicUsize, Ordering}, mpsc}, task::Poll, thread::{self, ThreadId}, time::{Duration, Instant}}; 
     use crate::{scheduler::{error::RegisterTaskError, scheduler::Scheduler}, task::{id::Id, scheduling_state::ScheduleState, task::Task}, task_waker::TaskWaker, worker::worker_pool::WorkerPool};
 
     #[test]
@@ -96,7 +96,7 @@ mod tests{
         let future1= poll_fn(move|_cx|{
             let thread_id=thread::current().id();
             fut1_tx.send(thread_id).unwrap();
-            let r = ret1_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            let _r = ret1_rx.recv_timeout(Duration::from_secs(5)).unwrap();
             Poll::Ready(())
         });
 
@@ -106,7 +106,7 @@ mod tests{
         let future2= poll_fn(move|_cx|{
             let thread_id=thread::current().id();
             fut2_tx.send(thread_id).unwrap();
-            let r = ret2_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            let _r = ret2_rx.recv_timeout(Duration::from_secs(5)).unwrap();
             Poll::Ready(())
         });
 
@@ -116,7 +116,7 @@ mod tests{
         let future3= poll_fn(move|_cx|{
             let thread_id=thread::current().id();
             fut3_tx.send(thread_id).unwrap();
-            let r = ret3_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            let _r = ret3_rx.recv_timeout(Duration::from_secs(5)).unwrap();
             Poll::Ready(())
         });
 
@@ -126,7 +126,7 @@ mod tests{
         let future4= poll_fn(move|_cx|{
             let thread_id=thread::current().id();
             fut4_tx.send(thread_id).unwrap();
-            let r = ret4_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            let _r = ret4_rx.recv_timeout(Duration::from_secs(5)).unwrap();
             Poll::Ready(())
         });
 
@@ -668,7 +668,7 @@ mod tests{
         assert!(arc_task2.request_schedule());
 
 
-        let w = poll_rx_1.recv_timeout(Duration::from_secs(5)).unwrap();
+        let _w = poll_rx_1.recv_timeout(Duration::from_secs(5)).unwrap();
         let w2 = poll_rx_2.recv_timeout(Duration::from_secs(5)).unwrap();
 
         assert_eq!(arc_task1.state(), ScheduleState::BeingPolled);
@@ -718,7 +718,7 @@ mod tests{
 
         drop(arc_task2);
 
-        let shutdown_signal = completion_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let _shutdown_signal = completion_rx.recv_timeout(Duration::from_secs(5)).unwrap();
         handle.join().unwrap();
 
         assert_eq!(total_polls1.load(Ordering::SeqCst), 1);
@@ -1032,7 +1032,7 @@ mod tests{
 
         let task =Task::new(future, Id(1), weak.clone());
         let arc_task1 = Arc::new(task);
-        let weak1= Arc::downgrade(&arc_task1);
+        let _weak1= Arc::downgrade(&arc_task1);
 
         let result =scheduler.register_task(arc_task1.clone());
         assert_eq!(result,Ok(()));

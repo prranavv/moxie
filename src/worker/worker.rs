@@ -143,7 +143,7 @@ use crate::{scheduler::scheduler::Scheduler, task::{id::Id, task::Task}, task_wa
         
         let w = Worker::spawn(scheduler.clone());
 
-        let rec = poll_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let _rec = poll_rx.recv_timeout(Duration::from_secs(5)).unwrap();
         assert!(scheduler.initiate_shutdown());
 
         assert!(!w.handle.is_finished());

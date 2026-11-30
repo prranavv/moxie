@@ -3821,7 +3821,7 @@ mod tests{
         let state = scheduler.state.lock().unwrap();
 
         match r1{
-            Ok(x)=>{
+            Ok(_x)=>{
                 assert_eq!(state.lifecycle,SchedulerLifecycle::ShuttingDown);
                 assert_eq!(state.active_task_registry.len(),1);
                 assert!(state.ready_queue.is_empty());

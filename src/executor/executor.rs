@@ -1027,7 +1027,7 @@ mod tests{
 
         w.wake();
 
-        let r = rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        let _r = rx.recv_timeout(Duration::from_secs(1)).unwrap();
         handle.join().unwrap();
 
         assert!(weak_task1.upgrade().is_none());
