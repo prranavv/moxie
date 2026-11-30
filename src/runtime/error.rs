@@ -24,8 +24,10 @@ pub enum SpawnError{
 impl Display for SpawnError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self{
-            Self::IdExhausted=>write!(f,"ID is exhausted"),
+            Self::IdExhausted=>write!(f,"Task ID space exhausted"),
             Self::RuntimeNotRunning=>write!(f,"Runtime is not running")
         }
     }
 }
+
+impl Error for SpawnError {}
