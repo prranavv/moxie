@@ -45,7 +45,7 @@ impl Runtime{
 #[cfg(test)]
 mod tests{
     use std::sync::Arc;
-    use crate::runtime::runtime::Runtime;
+    use crate::{runtime::runtime::Runtime, task::id::Id};
 
 
     #[test]
@@ -74,5 +74,24 @@ mod tests{
         });
         assert_eq!(x,42);
         rt.shutdown().unwrap()
+    }
+
+    #[test]
+    fn test_independent_runtime_id_generators(){
+        let rt = Runtime::new(2);
+        let rt2 = Runtime::new(2);
+    
+        assert!(!Arc::ptr_eq(&rt.scheduler, &rt2.scheduler));
+
+        assert_eq!(rt.task_id_generator.allocate(),Some(Id(1)));
+        assert_eq!(rt.task_id_generator.allocate(),Some(Id(2)));
+        assert_eq!(rt.task_id_generator.allocate(),Some(Id(3)));
+
+
+        assert_eq!(rt2.task_id_generator.allocate(),Some(Id(1)));
+        assert_eq!(rt2.task_id_generator.allocate(),Some(Id(2)));
+
+        rt.shutdown().unwrap();
+        rt2.shutdown().unwrap();
     }
 }
