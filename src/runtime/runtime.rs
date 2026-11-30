@@ -1,16 +1,18 @@
 use std::{future::Future, pin::pin, sync::Arc, task::{Context, Poll, Waker}, thread};
-use crate::{scheduler::scheduler::Scheduler, waker::waker::ThreadWaker, worker::worker_pool::WorkerPool};
+use crate::{runtime::task_id::TaskIdGenerator, scheduler::scheduler::Scheduler, waker::waker::ThreadWaker, worker::worker_pool::WorkerPool};
 
 pub struct Runtime{
     scheduler: Arc<Scheduler>,
-    worker_pool:WorkerPool
+    worker_pool:WorkerPool,
+    task_id_generator: Arc<TaskIdGenerator>
 }
 
 impl Runtime{
     pub fn new(worker_count:usize)->Self{
         let scheduler = Arc::new(Scheduler::new());
         let worker_pool = WorkerPool::new(scheduler.clone(), worker_count);
-        Self { scheduler, worker_pool }
+        let task_id_generator= Arc::new(TaskIdGenerator::new());
+        Self { scheduler, worker_pool, task_id_generator }
     }
 
     pub fn shutdown(self)->std::thread::Result<()>{
