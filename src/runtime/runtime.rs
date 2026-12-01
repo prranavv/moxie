@@ -1,5 +1,5 @@
 use std::{future::Future, pin::pin, sync::Arc, task::{Context, Poll, Waker}, thread};
-use crate::{runtime::task_id::TaskIdGenerator, scheduler::scheduler::Scheduler, waker::waker::ThreadWaker, worker::worker_pool::WorkerPool};
+use crate::{runtime::{error::SpawnError, task_id::TaskIdGenerator}, scheduler::{error::RegisterTaskError, scheduler::Scheduler}, task::task::Task, waker::waker::ThreadWaker, worker::worker_pool::WorkerPool};
 
 pub struct Runtime{
     scheduler: Arc<Scheduler>,
@@ -39,6 +39,35 @@ impl Runtime{
                 },
             }
         }
+    }
+
+    pub fn spawn<F>(&self,future:F)->Result<(),SpawnError> where F: Future<Output = ()> + Send + 'static{
+        let id = self.task_id_generator.allocate();
+        let id = match id {
+            Some(x)=>x,
+            None=>return Err(SpawnError::IdExhausted)
+        };
+
+        let weak_scheduler = Arc::downgrade(&self.scheduler); 
+        
+        let task = Arc::new(Task::new(future, id, weak_scheduler));
+
+        let register=self.scheduler.register_task(task.clone());
+        match register{
+            Ok(())=>{},
+            Err(RegisterTaskError::DuplicateTaskId)=>{
+                panic!("Runtime invariant violated: duplicate task ID");
+            },
+            Err(RegisterTaskError::SchedulerNotRunning)=>{
+                return Err(SpawnError::RuntimeNotRunning)
+            }
+        }
+
+        assert!(
+            task.request_schedule(),
+            "Runtime invariant violated: initial task scheduling failed"
+        );
+        Ok(())
     }
 }
 
