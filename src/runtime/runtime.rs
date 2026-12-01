@@ -1,5 +1,5 @@
 use crate::{
-    runtime::{error::SpawnError, handle::RuntimeHandle, spawn::spawn_task, task_id::TaskIdGenerator}, scheduler::{error::RegisterTaskError, scheduler::Scheduler}, task::task::Task, waker::waker::ThreadWaker, worker::worker_pool::WorkerPool,
+    runtime::{error::SpawnError, handle::RuntimeHandle, spawn::spawn_task, task_id::TaskIdGenerator}, scheduler::{scheduler::Scheduler}, waker::waker::ThreadWaker, worker::worker_pool::WorkerPool,
 };
 use std::{
     future::Future,
@@ -67,7 +67,7 @@ impl Runtime {
 
 #[cfg(test)]
 mod tests {
-    use crate::{runtime::{error::SpawnError, runtime::Runtime}, task::id::Id};
+    use crate::{runtime::{builder::RuntimeBuilder, error::SpawnError, runtime::Runtime}, task::id::Id};
     use std::{future::poll_fn, sync::{Arc, Barrier, atomic::{AtomicUsize, Ordering}, mpsc}, task::Poll, thread, time::Duration};
 
     #[test]
@@ -246,5 +246,190 @@ mod tests {
         x.shutdown().unwrap();
 
         assert_eq!(atomic.load(Ordering::Relaxed),400)
+    }
+
+    #[test]
+    fn test_runtime_handle_ownership(){
+        let rt = RuntimeBuilder::new().worker_threads(4).build().unwrap();
+        assert_eq!(Arc::strong_count(&rt.scheduler),6);
+        assert_eq!(Arc::strong_count(&rt.task_id_generator),1);
+        assert_eq!(Arc::weak_count(&rt.scheduler), 0);
+
+        let handle = rt.handle();
+        assert_eq!(Arc::strong_count(&rt.scheduler),6);
+        assert_eq!(Arc::strong_count(&rt.task_id_generator),2);
+        assert_eq!(Arc::weak_count(&rt.scheduler), 1);
+
+        drop(handle);
+        assert_eq!(Arc::strong_count(&rt.scheduler),6);
+        assert_eq!(Arc::strong_count(&rt.task_id_generator),1);
+        assert_eq!(Arc::weak_count(&rt.scheduler), 0);
+
+        rt.shutdown().unwrap();
+    }
+    #[test]
+    fn test_runtime_handle_cloning(){
+        let rt = RuntimeBuilder::new().worker_threads(4).build().unwrap();
+        assert_eq!(Arc::strong_count(&rt.scheduler),6);
+        assert_eq!(Arc::weak_count(&rt.scheduler), 0);
+        assert_eq!(Arc::strong_count(&rt.task_id_generator),1);
+        
+        let handle1 = rt.handle();
+        assert_eq!(Arc::strong_count(&rt.scheduler),6);
+        assert_eq!(Arc::weak_count(&rt.scheduler), 1);
+        assert_eq!(Arc::strong_count(&rt.task_id_generator),2);
+    
+        let handle2 = handle1.clone();        
+        assert_eq!(Arc::strong_count(&rt.scheduler),6);
+        assert_eq!(Arc::weak_count(&rt.scheduler), 2);
+        assert_eq!(Arc::strong_count(&rt.task_id_generator),3);
+    
+        let handle3 = handle1.clone();        
+        assert_eq!(Arc::strong_count(&rt.scheduler),6);
+        assert_eq!(Arc::weak_count(&rt.scheduler), 3);
+        assert_eq!(Arc::strong_count(&rt.task_id_generator),4);
+    
+        drop(handle1);
+        assert_eq!(Arc::strong_count(&rt.scheduler),6);
+        assert_eq!(Arc::weak_count(&rt.scheduler), 2);
+        assert_eq!(Arc::strong_count(&rt.task_id_generator),3);
+        
+        drop(handle2);
+        assert_eq!(Arc::strong_count(&rt.scheduler),6);
+        assert_eq!(Arc::weak_count(&rt.scheduler), 1);
+        assert_eq!(Arc::strong_count(&rt.task_id_generator),2);
+        
+        drop(handle3);
+        assert_eq!(Arc::strong_count(&rt.scheduler),6);
+        assert_eq!(Arc::weak_count(&rt.scheduler), 0);
+        assert_eq!(Arc::strong_count(&rt.task_id_generator),1);
+
+        rt.shutdown().unwrap();
+    }
+
+    #[test]
+    fn test_runtime_handle_spawn(){
+        let rt = RuntimeBuilder::new().worker_threads(4).build().unwrap();
+        let handle = rt.handle();
+
+        let atomic = Arc::new(AtomicUsize::new(0));
+        let ca = atomic.clone();
+        let external_thread =  thread::spawn(move ||{
+            for _ in 0..100{
+                let clone_handle = handle.clone();
+                let clone_counter = atomic.clone();
+                clone_handle.spawn(async move{
+                    clone_counter.fetch_add(1, Ordering::Relaxed);
+                }).unwrap();
+            }
+        });
+
+        external_thread.join().unwrap();
+
+        rt.shutdown().unwrap();
+
+        assert_eq!(ca.load(Ordering::Relaxed),100)
+    }
+
+    #[test]
+    fn test_runtime_handle_shared_id_namespace(){
+        let rt = RuntimeBuilder::new().worker_threads(4).build().unwrap();
+        let handle = rt.handle();
+        let handle2= rt.handle();
+
+        let atomic = Arc::new(AtomicUsize::new(0));
+        let clone1=atomic.clone();
+        let clone2=atomic.clone();
+        let clone3=atomic.clone();
+        let clone4=atomic.clone();
+        let clone5=atomic.clone();
+        rt.spawn(async move {atomic.fetch_add(1, Ordering::Relaxed);}).unwrap();
+
+        handle.spawn(async move{clone1.fetch_add(1, Ordering::Relaxed);}).unwrap();
+
+        handle2.spawn(async move{clone2.fetch_add(1, Ordering::Relaxed);}).unwrap();
+
+        rt.spawn(async move {clone3.fetch_add(1, Ordering::Relaxed);}).unwrap();
+
+        handle.spawn(async move{clone4.fetch_add(1, Ordering::Relaxed);}).unwrap();
+    
+        assert_eq!(
+            rt.task_id_generator.allocate(),
+            Some(Id(6))
+        );
+
+        rt.shutdown().unwrap();
+
+        assert_eq!(clone5.load(Ordering::Relaxed), 5);
+    }
+
+    #[test]
+    fn test_runtime_handle_after_shutdown(){
+        let rt = RuntimeBuilder::new().worker_threads(4).build().unwrap();
+        let handle = rt.handle();
+        let handle2= rt.handle();
+
+        let weak_scheduler = Arc::downgrade(&rt.scheduler);
+
+        let atomic = Arc::new(AtomicUsize::new(0));
+        let clone = atomic.clone();
+        let clone2 = atomic.clone();
+        rt.shutdown().unwrap();
+
+        assert!(weak_scheduler.upgrade().is_none());
+
+        let x=handle.spawn(async move{
+            clone.fetch_add(1, Ordering::Relaxed);
+        });
+
+        assert_eq!(x,Err(SpawnError::RuntimeNotRunning));
+
+        let x=handle2.spawn(async move{
+            clone2.fetch_add(1, Ordering::Relaxed);
+        });
+
+        assert_eq!(x,Err(SpawnError::RuntimeNotRunning));
+        assert_eq!(atomic.load(Ordering::Relaxed),0);
+    }
+
+    #[test]
+    fn test_runtime_handle_spawn_child_tasks(){
+        let rt = RuntimeBuilder::new().worker_threads(4).build().unwrap();
+        let handle = rt.handle();
+
+        let atomic = Arc::new(AtomicUsize::new(0));
+        let clone = atomic.clone();
+        let clone2 = atomic.clone();
+        let clone3 = atomic.clone();
+        let clone4 = atomic.clone();
+        let clone5 = atomic.clone();
+        let clone6 = atomic.clone();
+
+        let (tx,rx) = mpsc::channel();
+
+        rt.spawn(async move{
+            handle.spawn(async move{
+                clone.fetch_add(1, Ordering::Relaxed);
+            }).unwrap();
+            handle.spawn(async move{
+                clone2.fetch_add(1, Ordering::Relaxed);
+            }).unwrap();
+            handle.spawn(async move{
+                clone3.fetch_add(1, Ordering::Relaxed);
+            }).unwrap();
+            handle.spawn(async move{
+                clone4.fetch_add(1, Ordering::Relaxed);
+            }).unwrap();
+            handle.spawn(async move{
+                clone5.fetch_add(1, Ordering::Relaxed);
+            }).unwrap();
+            clone6.fetch_add(1, Ordering::Relaxed);
+            tx.send(()).unwrap();
+        }).unwrap();
+
+        rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        rt.shutdown().unwrap();
+
+        assert_eq!(atomic.load(Ordering::Relaxed),6)
     }
 }
