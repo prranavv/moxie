@@ -1,9 +1,5 @@
 use crate::{
-    runtime::{error::SpawnError, task_id::TaskIdGenerator},
-    scheduler::{error::RegisterTaskError, scheduler::Scheduler},
-    task::task::Task,
-    waker::waker::ThreadWaker,
-    worker::worker_pool::WorkerPool,
+    runtime::{error::SpawnError, handle::RuntimeHandle, task_id::TaskIdGenerator}, scheduler::{error::RegisterTaskError, scheduler::Scheduler}, task::task::Task, waker::waker::ThreadWaker, worker::worker_pool::WorkerPool,
 };
 use std::{
     future::Future,
@@ -87,6 +83,10 @@ impl Runtime {
             "Runtime invariant violated: initial task scheduling failed"
         );
         Ok(())
+    }
+
+    pub fn handle(&self) -> RuntimeHandle{
+        RuntimeHandle::new(&self.scheduler, &self.task_id_generator)
     }
 }
 
