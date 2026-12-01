@@ -23,6 +23,10 @@ impl TaskIdGenerator {
             Err(_)=>None
         }
     }
+    #[cfg(test)]
+    pub(crate) fn set_last_id(&self, id: u64){
+        self.last_id.store(id, Ordering::Relaxed);
+    }
 }
 
 #[cfg(test)]
