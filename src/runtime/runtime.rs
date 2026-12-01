@@ -93,7 +93,7 @@ impl Runtime {
 #[cfg(test)]
 mod tests {
     use crate::{runtime::{error::SpawnError, runtime::Runtime}, task::id::Id};
-    use std::{future::poll_fn, sync::{Arc, atomic::{AtomicUsize, Ordering}, mpsc}, task::Poll, thread, time::Duration};
+    use std::{future::poll_fn, sync::{Arc, Barrier, atomic::{AtomicUsize, Ordering}, mpsc}, task::Poll, thread, time::Duration};
 
     #[test]
     fn test_runtime_ownership() {
@@ -236,5 +236,40 @@ mod tests {
         rt.shutdown().unwrap();
 
         assert_eq!(atomic.load(Ordering::Relaxed),1);
+    }
+
+    #[test]
+    fn test_runtime_concurrent_spawn(){
+        let rt = Arc::new(Runtime::new(4));
+        let atomic = Arc::new(AtomicUsize::new(0));
+
+        let barrier = Arc::new(Barrier::new(4));
+        let mut handles = vec![];
+        for _ in 0..4{
+            let clone = atomic.clone();
+            let clone_barrier = barrier.clone();
+            let clone_rt = rt.clone();
+            let handle = thread::spawn(move||{
+                clone_barrier.wait();
+                for _ in 0..100{
+                    let cx =clone_rt.clone();
+                    let c2 =clone.clone();
+                    cx.spawn(async move{
+                        c2.fetch_add(1, Ordering::Relaxed);
+                    }).unwrap();
+                }
+                
+            });
+            handles.push(handle);
+        }
+
+        for h in handles{
+            h.join().unwrap();
+        }
+
+        let x=Arc::try_unwrap(rt).ok().unwrap();
+        x.shutdown().unwrap();
+
+        assert_eq!(atomic.load(Ordering::Relaxed),400)
     }
 }
