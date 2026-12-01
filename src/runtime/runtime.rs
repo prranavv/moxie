@@ -432,4 +432,62 @@ mod tests {
 
         assert_eq!(atomic.load(Ordering::Relaxed),6)
     }
+
+    #[test]
+    fn test_runtime_handle_concurrent_spawn_and_shutdown(){
+        let rt = RuntimeBuilder::new().worker_threads(4).build().unwrap();
+        let handle = rt.handle();
+
+        let weak_scheduler = Arc::downgrade(&rt.scheduler);
+        let atomic = Arc::new(AtomicUsize::new(0));
+        let clone1= atomic.clone();
+
+        let success =  Arc::new(AtomicUsize::new(0));
+        let rejected=  Arc::new(AtomicUsize::new(0));
+
+        let clone_success = success.clone();
+        let clone_rejected = rejected.clone();
+
+        let barrier = Arc::new(Barrier::new(2));
+        let (tx,rx)=mpsc::channel::<()>();
+        let clone_barrier =  barrier.clone();
+        let producer = thread::spawn(move||{
+            clone_barrier.wait();
+            for _ in 0..100{
+                let clone2 =clone1.clone();
+                let result=handle.spawn(async move{
+                    clone2.fetch_add(1, Ordering::Relaxed);
+                });
+                match result{
+                    Ok(())=>{
+                        clone_success.fetch_add(1, Ordering::Relaxed);
+                    },
+                    Err(SpawnError::RuntimeNotRunning)=>{
+                        clone_rejected.fetch_add(1,Ordering::Relaxed);
+                    },
+                    Err(e)=>{panic!("Unexpected spawn error: {:?}", e)}
+                }
+            }
+        });
+        
+        
+        let result=thread::spawn(move||{
+            barrier.wait();
+            rt.shutdown().unwrap();
+            tx.send(()).unwrap();
+        });
+        producer.join().unwrap();
+
+        rx.recv_timeout(Duration::from_secs(5)).unwrap();
+
+        result.join().unwrap();
+
+        assert_eq!(
+            atomic.load(Ordering::Relaxed),
+            success.load(Ordering::Relaxed)
+        );
+
+        assert_eq!(success.load(Ordering::Relaxed)+rejected.load(Ordering::Relaxed),100);
+        assert!(weak_scheduler.upgrade().is_none()) 
+    }
 }
