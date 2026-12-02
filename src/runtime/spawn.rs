@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::{runtime::{error::SpawnError, task_id::TaskIdGenerator}, scheduler::{error::RegisterTaskError, scheduler::Scheduler}, task::task::Task};
+use crate::{runtime::{context::current_handle, error::SpawnError, task_id::TaskIdGenerator}, scheduler::{error::RegisterTaskError, scheduler::Scheduler}, task::task::Task};
 
 pub(crate) fn spawn_task<F>(
     scheduler: &Arc<Scheduler>,
@@ -31,4 +31,12 @@ where F: Future<Output = ()> + Send + 'static
         "Runtime invariant violated: initial task scheduling failed"
     );
     Ok(())
+}
+
+pub fn spawn<F>(future: F) -> Result<(), SpawnError>
+where
+    F: Future<Output = ()> + Send + 'static
+{
+    let handle = current_handle().ok_or(SpawnError::NoRuntimeContext)?;
+    handle.spawn(future)
 }
