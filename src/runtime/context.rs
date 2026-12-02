@@ -1,9 +1,10 @@
-use std::{cell::RefCell, marker::PhantomData, rc::Rc};
+use std::{cell::{Cell, RefCell}, marker::PhantomData, rc::Rc};
 
 use crate::runtime::handle::RuntimeHandle;
 
 thread_local! {
     static CURRENT_RUNTIME: RefCell<Option<RuntimeHandle>> = const { RefCell::new(None) };
+    static IS_EXECUTING: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Guards must be dropped in reverse order of creation
@@ -11,6 +12,25 @@ thread_local! {
 pub(crate) struct RuntimeContextGuard{
     previous: Option<RuntimeHandle>,
     _not_send: PhantomData<Rc<()>>
+}
+
+#[must_use]
+pub(crate) struct ExecutionGuard {
+    _not_send: PhantomData<Rc<()>>,
+}
+
+impl Drop for ExecutionGuard{
+    fn drop(&mut self) {
+        IS_EXECUTING.with(|x|x.set(false));
+    }
+}
+
+pub(crate) fn enter_execution() -> Option<ExecutionGuard>{
+    let previous = IS_EXECUTING.with(|x|x.replace(true));
+    if previous{
+        return None;
+    }
+    Some(ExecutionGuard{_not_send: PhantomData})
 }
 
 pub(crate) fn current_handle()->Option<RuntimeHandle>{
