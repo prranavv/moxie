@@ -56,9 +56,9 @@ impl Drop for RuntimeContextGuard{
 
 #[cfg(test)]
 mod tests{
-    use std::{panic::catch_unwind, sync::{Arc, Barrier, mpsc}, thread, time::Duration};
+    use std::{panic::{AssertUnwindSafe, catch_unwind}, sync::{Arc, Barrier, mpsc}, thread, time::Duration};
     use static_assertions::{assert_impl_all, assert_not_impl_any};
-    use crate::runtime::{context::{RuntimeContextGuard, current_handle, enter}, handle::RuntimeHandle, runtime::Runtime};
+    use crate::runtime::{context::{IS_EXECUTING, RuntimeContextGuard, current_handle, enter, enter_execution}, handle::RuntimeHandle, runtime::Runtime};
 
 
     #[test]
@@ -227,6 +227,169 @@ mod tests{
 
         assert!(!r1.same_runtime(&rt_b.handle()));
         assert!(!r2.same_runtime(&rt_a.handle()));
+
+        assert!(current_handle().is_none());
+
+        rt_a.shutdown().unwrap();
+        rt_b.shutdown().unwrap();
+    }
+
+    #[test]
+    fn test_execution_guard_lifecycle(){
+        let _execution_guard=enter_execution().unwrap();
+        assert_eq!(IS_EXECUTING.get(),true);
+
+        let try_again = enter_execution().is_none();
+        assert!(try_again);
+
+        assert_eq!(IS_EXECUTING.get(),true);
+
+        let try_again = enter_execution().is_none();
+        assert!(try_again);
+        
+        drop(_execution_guard);
+        assert_eq!(IS_EXECUTING.get(),false);
+
+        let _execution_guard=enter_execution().unwrap();
+        assert_eq!(IS_EXECUTING.get(),true);
+
+        drop(_execution_guard);
+        assert_eq!(IS_EXECUTING.get(),false);
+    }
+
+    #[test]
+    fn test_execution_guard_restoration_on_panic(){
+        assert_eq!(IS_EXECUTING.get(),false);
+        let result=catch_unwind(||{
+            let _execution_guard=enter_execution().unwrap();
+            panic!()
+        });
+
+        assert!(result.is_err());
+        assert_eq!(IS_EXECUTING.get(),false);
+
+        let _execution_guard=enter_execution().unwrap();
+        assert_eq!(IS_EXECUTING.get(),true);
+
+        drop(_execution_guard);
+        assert_eq!(IS_EXECUTING.get(),false);
+    }
+
+    #[test]
+    fn test_nested_block_on_rejected(){
+        let rt_a = Runtime::new(4);
+        let rt_b = Runtime::new(4);
+        let x=rt_a.block_on(async{
+            let result = catch_unwind(AssertUnwindSafe(||{
+                rt_b.block_on(async{});
+            }));
+            let error = result.unwrap_err();
+
+            assert_eq!(
+                error.downcast_ref::<&str>().copied()
+                    .or_else(|| {
+                        error.downcast_ref::<String>().map(String::as_str)
+                    }),
+                Some("Cannot call block_on from within an active runtime execution")
+            );
+
+            assert!(current_handle().unwrap().same_runtime(&rt_a.handle()));
+
+            let result = catch_unwind(AssertUnwindSafe(||{
+                rt_b.block_on(async{});
+            }));
+            let error = result.unwrap_err();
+
+            assert_eq!(
+                error.downcast_ref::<&str>().copied()
+                    .or_else(|| {
+                        error.downcast_ref::<String>().map(String::as_str)
+                    }),
+                Some("Cannot call block_on from within an active runtime execution")
+            );
+            42
+        });
+
+        assert_eq!(x,42);
+        assert!(current_handle().is_none());
+        rt_a.shutdown().unwrap();
+        rt_b.shutdown().unwrap();
+    }
+
+    #[test]
+    fn test_block_on_rejected_inside_worker(){
+        let rt_a = Runtime::new(4);
+        let rt_b = Runtime::new(4);
+        let (tx,rx) = mpsc::channel();
+
+        rt_a.spawn(async move{
+            let result = catch_unwind(AssertUnwindSafe(||{
+                rt_b.block_on(async{});
+            }));
+            tx.send((result,current_handle(),rt_b)).unwrap();
+        }).unwrap();
+
+        let (result,current_handle,rt_b)=rx.recv_timeout(Duration::from_secs(5)).unwrap();
+
+        let error = result.unwrap_err();
+
+        assert_eq!(
+            error.downcast_ref::<&str>().copied()
+                .or_else(|| {
+                    error.downcast_ref::<String>().map(String::as_str)
+                }),
+            Some("Cannot call block_on from within an active runtime execution")
+        );
+
+        assert!(current_handle.unwrap().same_runtime(&rt_a.handle()));
+
+        rt_a.shutdown().unwrap();
+        rt_b.shutdown().unwrap();
+    }
+
+    #[test]
+    fn test_sequential_block_on_calls(){
+        let rt= Runtime::new(4);
+
+        let r1=rt.block_on(async{
+            assert!(current_handle().unwrap().same_runtime(&rt.handle()));
+            10
+        });
+        assert_eq!(r1,10);
+        assert!(current_handle().is_none());
+
+        let r2=rt.block_on(async{
+            assert!(current_handle().unwrap().same_runtime(&rt.handle()));
+            20
+        });
+        assert_eq!(r2,20);
+        assert!(current_handle().is_none());
+        let r3=rt.block_on(async{
+            assert!(current_handle().unwrap().same_runtime(&rt.handle()));
+            30
+        });
+        assert_eq!(r3,30);
+        assert!(current_handle().is_none());
+
+        rt.shutdown().unwrap();
+    }
+
+    #[test]
+    fn test_block_on_with_existing_runtime_context(){
+        let rt_a = Runtime::new(4);
+        let rt_b = Runtime::new(4);
+
+        let _guard = enter(rt_a.handle());
+        assert!(current_handle().unwrap().same_runtime(&rt_a.handle()));
+
+        let r=rt_b.block_on(async{
+            assert!(current_handle().unwrap().same_runtime(&rt_b.handle()));
+            42
+        });
+        assert_eq!(r,42);
+
+        assert!(current_handle().unwrap().same_runtime(&rt_a.handle()));
+        drop(_guard);
 
         assert!(current_handle().is_none());
 
