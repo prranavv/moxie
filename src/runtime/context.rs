@@ -6,6 +6,7 @@ thread_local! {
     static CURRENT_RUNTIME: RefCell<Option<RuntimeHandle>> = const { RefCell::new(None) };
 }
 
+/// Guards must be dropped in reverse order of creation
 #[must_use = "The runtime context is restored when the guard is dropped"]
 pub struct RuntimeContextGuard{
     previous: Option<RuntimeHandle>
@@ -24,7 +25,6 @@ pub(crate) fn enter(handle: RuntimeHandle)->RuntimeContextGuard{
     RuntimeContextGuard { previous }
 }
 
-/// Guards must be dropped in reverse order of creation
 impl Drop for RuntimeContextGuard{
     fn drop(&mut self) {
         let previous = self.previous.take();
