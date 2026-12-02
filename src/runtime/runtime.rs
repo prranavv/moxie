@@ -1,5 +1,5 @@
 use crate::{
-    runtime::{error::SpawnError, handle::RuntimeHandle, spawn::spawn_task, task_id::TaskIdGenerator}, scheduler::{scheduler::Scheduler}, waker::waker::ThreadWaker, worker::worker_pool::WorkerPool,
+    runtime::{context::enter, error::SpawnError, handle::RuntimeHandle, spawn::spawn_task, task_id::TaskIdGenerator}, scheduler::scheduler::Scheduler, waker::waker::ThreadWaker, worker::worker_pool::WorkerPool,
 };
 use std::{
     future::Future,
@@ -33,6 +33,9 @@ impl Runtime {
     }
 
     pub fn block_on<F: Future>(&self, future: F) -> F::Output {
+        let handle = self.handle();
+        let _guard = enter(handle);
+
         let mut pinned_future = pin!(future);
 
         let rawwaker = ThreadWaker::create_raw_waker();
@@ -40,15 +43,12 @@ impl Runtime {
         let mut cx = Context::from_waker(&waker);
 
         loop {
-            println!("1");
             match pinned_future.as_mut().poll(&mut cx) {
                 Poll::Ready(val) => {
-                    println!("ready");
                     return val;
                 }
                 Poll::Pending => {
                     thread::park();
-                    println!("Not parking anymore")
                 }
             }
         }
