@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::{cell::RefCell, marker::PhantomData, rc::Rc};
 
 use crate::runtime::handle::RuntimeHandle;
 
@@ -8,8 +8,9 @@ thread_local! {
 
 /// Guards must be dropped in reverse order of creation
 #[must_use = "The runtime context is restored when the guard is dropped"]
-pub struct RuntimeContextGuard{
-    previous: Option<RuntimeHandle>
+pub(crate) struct RuntimeContextGuard{
+    previous: Option<RuntimeHandle>,
+    _not_send: PhantomData<Rc<()>>
 }
 
 pub(crate) fn current_handle()->Option<RuntimeHandle>{
@@ -22,7 +23,7 @@ fn replace_current(handle: Option<RuntimeHandle>)->Option<RuntimeHandle>{
 
 pub(crate) fn enter(handle: RuntimeHandle)->RuntimeContextGuard{
     let previous=replace_current(Some(handle));
-    RuntimeContextGuard { previous }
+    RuntimeContextGuard { previous, _not_send: PhantomData }
 }
 
 impl Drop for RuntimeContextGuard{
