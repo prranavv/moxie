@@ -1,12 +1,11 @@
 use crate::{
-    runtime::{context::enter, error::SpawnError, handle::RuntimeHandle, spawn::spawn_task, task_id::TaskIdGenerator}, scheduler::scheduler::Scheduler, waker::waker::ThreadWaker, worker::worker_pool::WorkerPool,
+    runtime::{context::{enter, enter_execution}, error::SpawnError, handle::RuntimeHandle, spawn::spawn_task, task_id::TaskIdGenerator}, scheduler::scheduler::Scheduler, waker::waker::ThreadWaker, worker::worker_pool::WorkerPool,
 };
 use std::{
     future::Future,
     pin::pin,
     sync::Arc,
     task::{Context, Poll, Waker},
-    thread,
 };
 
 pub struct Runtime {
@@ -33,6 +32,10 @@ impl Runtime {
     }
 
     pub fn block_on<F: Future>(&self, future: F) -> F::Output {
+        let _execution_guard = enter_execution();
+        if let None = _execution_guard  {
+            panic!("Cannot call block_on from within an active runtime execution")
+        }
         let handle = self.handle();
         let _guard = enter(handle);
 

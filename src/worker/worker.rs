@@ -1,6 +1,6 @@
 use std::{sync::Arc, thread::{self, JoinHandle}};
 
-use crate::{executor::executor::Executor, runtime::{context::{enter}, handle::RuntimeHandle}, scheduler::scheduler::Scheduler};
+use crate::{executor::executor::Executor, runtime::{context::{enter, enter_execution}, handle::RuntimeHandle}, scheduler::scheduler::Scheduler};
 
 pub(crate) struct Worker{
     handle: JoinHandle<()>
@@ -9,6 +9,7 @@ pub(crate) struct Worker{
 impl Worker {
     pub(crate) fn spawn(scheduler: Arc<Scheduler>, runtime_handle: RuntimeHandle)->Self{
         let handle=thread::spawn(move||{
+            let _execution_guard = enter_execution().expect("Worker invariant violated: execution already active");
             let _context_guard =enter(runtime_handle);
             let executor = Executor::new(scheduler);
             executor.run()
