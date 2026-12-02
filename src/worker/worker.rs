@@ -1,14 +1,15 @@
 use std::{sync::Arc, thread::{self, JoinHandle}};
 
-use crate::{executor::executor::Executor, scheduler::scheduler::Scheduler};
+use crate::{executor::executor::Executor, runtime::{context::{RuntimeContextGuard, enter}, handle::RuntimeHandle}, scheduler::scheduler::Scheduler};
 
 pub(crate) struct Worker{
     handle: JoinHandle<()>
 }
 
 impl Worker {
-    pub(crate) fn spawn(scheduler: Arc<Scheduler>)->Self{
+    pub(crate) fn spawn(scheduler: Arc<Scheduler>, runtime_handle: RuntimeHandle)->Self{
         let handle=thread::spawn(move||{
+            let _context_guard =enter(runtime_handle);
             let executor = Executor::new(scheduler);
             executor.run()
         });
@@ -24,7 +25,7 @@ impl Worker {
 mod tests{
     use std::{future::{self, poll_fn}, sync::{Arc, Mutex, mpsc}, task::{Poll, Waker}, thread, time::{Duration, Instant}};
 
-use crate::{scheduler::scheduler::Scheduler, task::{id::Id, task::Task}, task_waker::TaskWaker, worker::worker::Worker};
+use crate::{runtime::{handle::RuntimeHandle, task_id::TaskIdGenerator}, scheduler::scheduler::Scheduler, task::{id::Id, task::Task}, task_waker::TaskWaker, worker::worker::Worker};
 
 
     #[test]
@@ -32,7 +33,14 @@ use crate::{scheduler::scheduler::Scheduler, task::{id::Id, task::Task}, task_wa
         let scheduler=Arc::new(Scheduler::new());
         assert_eq!(Arc::strong_count(&scheduler),1);
         
-        let w=Worker::spawn(scheduler.clone());
+        let task_id_generator = Arc::new(TaskIdGenerator::new());
+
+        let runtime_handle = RuntimeHandle::new(
+            &scheduler,
+            &task_id_generator,
+        );
+
+        let w=Worker::spawn(scheduler.clone(),runtime_handle);
         assert_eq!(Arc::strong_count(&scheduler),2);
 
         scheduler.initiate_shutdown();
@@ -82,7 +90,13 @@ use crate::{scheduler::scheduler::Scheduler, task::{id::Id, task::Task}, task_wa
         drop(arc_task2);
         drop(arc_task3);
 
-        let w = Worker::spawn(scheduler.clone());
+        let task_id_generator = Arc::new(TaskIdGenerator::new());
+
+        let runtime_handle = RuntimeHandle::new(
+            &scheduler,
+            &task_id_generator,
+        );
+        let w = Worker::spawn(scheduler.clone(),runtime_handle);
 
         let start = Instant::now();
         
@@ -140,8 +154,15 @@ use crate::{scheduler::scheduler::Scheduler, task::{id::Id, task::Task}, task_wa
         let waker1 = TaskWaker::create_waker(&arc_task1);
         waker1.wake_by_ref();
         drop(arc_task1);
+
+        let task_id_generator = Arc::new(TaskIdGenerator::new());
+
+        let runtime_handle = RuntimeHandle::new(
+            &scheduler,
+            &task_id_generator,
+        );
         
-        let w = Worker::spawn(scheduler.clone());
+        let w = Worker::spawn(scheduler.clone(),runtime_handle);
 
         let _rec = poll_rx.recv_timeout(Duration::from_secs(5)).unwrap();
         assert!(scheduler.initiate_shutdown());
@@ -194,7 +215,14 @@ use crate::{scheduler::scheduler::Scheduler, task::{id::Id, task::Task}, task_wa
         waker1.wake_by_ref();
         drop(arc_task1);
 
-        let worker = Worker::spawn(scheduler.clone());
+        let task_id_generator = Arc::new(TaskIdGenerator::new());
+
+        let runtime_handle = RuntimeHandle::new(
+            &scheduler,
+            &task_id_generator,
+        );
+
+        let worker = Worker::spawn(scheduler.clone(),runtime_handle);
         let start = Instant::now();
 
         while !worker.handle.is_finished() {

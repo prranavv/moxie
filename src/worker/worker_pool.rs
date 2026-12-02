@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::{scheduler::scheduler::Scheduler, worker::worker::Worker};
+use crate::{runtime::handle::RuntimeHandle, scheduler::scheduler::Scheduler, worker::worker::Worker};
 
 pub(crate) struct WorkerPool{
     scheduler: Arc<Scheduler>,
@@ -8,12 +8,12 @@ pub(crate) struct WorkerPool{
 }
 
 impl WorkerPool {
-    pub(crate) fn new(scheduler: Arc<Scheduler>,worker_count:usize)->Self{
+    pub(crate) fn new(scheduler: Arc<Scheduler>,worker_count:usize,runtime_handle: RuntimeHandle)->Self{
         assert!(worker_count>0, "Worker module: worker count must be greater than 0");
         let mut workers = Vec::with_capacity(worker_count);
 
         for _  in 0..worker_count{
-            let worker = Worker::spawn(scheduler.clone());
+            let worker = Worker::spawn(scheduler.clone(),runtime_handle.clone());
             workers.push(worker);
         };
         Self { scheduler, workers }
@@ -41,14 +41,21 @@ impl WorkerPool {
 #[cfg(test)]
 mod tests{
     use std::{collections::HashSet, future::{poll_fn}, sync::{Arc, Barrier, atomic::{AtomicUsize, Ordering}, mpsc}, task::Poll, thread::{self, ThreadId}, time::{Duration, Instant}}; 
-    use crate::{scheduler::{error::RegisterTaskError, scheduler::Scheduler}, task::{id::Id, scheduling_state::ScheduleState, task::Task}, task_waker::TaskWaker, worker::worker_pool::WorkerPool};
+    use crate::{runtime::{handle::RuntimeHandle, task_id::TaskIdGenerator}, scheduler::{error::RegisterTaskError, scheduler::Scheduler}, task::{id::Id, scheduling_state::ScheduleState, task::Task}, task_waker::TaskWaker, worker::worker_pool::WorkerPool};
 
     #[test]
     fn test_worker_pool_scheduler_ownership(){
         let scheduler = Arc::new(Scheduler::new());
         assert_eq!(Arc::strong_count(&scheduler),1);
 
-        let worker_pool = WorkerPool::new(scheduler.clone(), 4);
+        let task_id_generator = Arc::new(TaskIdGenerator::new());
+
+        let runtime_handle = RuntimeHandle::new(
+            &scheduler,
+            &task_id_generator,
+        );
+
+        let worker_pool = WorkerPool::new(scheduler.clone(), 4,runtime_handle);
         assert_eq!(Arc::strong_count(&scheduler),6);
 
         assert_eq!(worker_pool.workers.len(),4);
@@ -62,15 +69,28 @@ mod tests{
         let scheduler = Arc::new(Scheduler::new());
         assert_eq!(Arc::strong_count(&scheduler),1);
 
-        let _worker_pool = WorkerPool::new(scheduler.clone(), 0);
+        let task_id_generator = Arc::new(TaskIdGenerator::new());
+
+        let runtime_handle = RuntimeHandle::new(
+            &scheduler,
+            &task_id_generator,
+        );
+
+        let _worker_pool = WorkerPool::new(scheduler.clone(), 0,runtime_handle);
     }
 
     #[test]
     fn test_worker_pool_shutdown_already_stopped(){
         let scheduler = Arc::new(Scheduler::new());
         assert_eq!(Arc::strong_count(&scheduler),1);
+        let task_id_generator = Arc::new(TaskIdGenerator::new());
 
-        let worker_pool = WorkerPool::new(scheduler.clone(), 4);
+        let runtime_handle = RuntimeHandle::new(
+            &scheduler,
+            &task_id_generator,
+        );
+
+        let worker_pool = WorkerPool::new(scheduler.clone(), 4,runtime_handle);
         assert_eq!(Arc::strong_count(&scheduler),6);
 
         assert!(scheduler.initiate_shutdown());
@@ -86,8 +106,14 @@ mod tests{
     fn test_worker_pool_parallel_execution(){
         let scheduler = Arc::new(Scheduler::new());
         assert_eq!(Arc::strong_count(&scheduler),1);
+        let task_id_generator = Arc::new(TaskIdGenerator::new());
 
-        let worker_pool = WorkerPool::new(scheduler.clone(), 4);
+        let runtime_handle = RuntimeHandle::new(
+            &scheduler,
+            &task_id_generator,
+        );
+
+        let worker_pool = WorkerPool::new(scheduler.clone(), 4,runtime_handle);
         assert_eq!(Arc::strong_count(&scheduler),6);
 
         let (fut1_tx,fut1_rx) = mpsc::channel::<ThreadId>();
@@ -211,7 +237,13 @@ mod tests{
         let scheduler = Arc::new(Scheduler::new());
         assert_eq!(Arc::strong_count(&scheduler),1);
 
-        let worker_pool = WorkerPool::new(scheduler.clone(), 4);
+        let task_id_generator = Arc::new(TaskIdGenerator::new());
+
+        let runtime_handle = RuntimeHandle::new(
+            &scheduler,
+            &task_id_generator,
+        );
+        let worker_pool = WorkerPool::new(scheduler.clone(), 4,runtime_handle);
         assert_eq!(Arc::strong_count(&scheduler),6);
 
         let (poll_tx, poll_rx) = mpsc::channel();
@@ -299,7 +331,13 @@ mod tests{
         let scheduler = Arc::new(Scheduler::new());
         assert_eq!(Arc::strong_count(&scheduler),1);
 
-        let worker_pool = WorkerPool::new(scheduler.clone(), 4);
+        let task_id_generator = Arc::new(TaskIdGenerator::new());
+
+        let runtime_handle = RuntimeHandle::new(
+            &scheduler,
+            &task_id_generator,
+        );
+        let worker_pool = WorkerPool::new(scheduler.clone(), 4,runtime_handle);
         assert_eq!(Arc::strong_count(&scheduler),6);
 
         let (release_tx, release_rx) = mpsc::channel::<()>();
@@ -398,8 +436,14 @@ mod tests{
     fn test_worker_pool_concurrent_scheduling_multiple_tasks(){
         let scheduler = Arc::new(Scheduler::new());
         assert_eq!(Arc::strong_count(&scheduler),1);
+        let task_id_generator = Arc::new(TaskIdGenerator::new());
 
-        let worker_pool = WorkerPool::new(scheduler.clone(), 4);
+        let runtime_handle = RuntimeHandle::new(
+            &scheduler,
+            &task_id_generator,
+        );
+
+        let worker_pool = WorkerPool::new(scheduler.clone(), 4,runtime_handle);
         assert_eq!(Arc::strong_count(&scheduler),6);
 
         let mut tasks = Vec::with_capacity(16);
@@ -487,7 +531,13 @@ mod tests{
         let scheduler = Arc::new(Scheduler::new());
         assert_eq!(Arc::strong_count(&scheduler),1);
 
-        let worker_pool = WorkerPool::new(scheduler.clone(), 4);
+        let task_id_generator = Arc::new(TaskIdGenerator::new());
+
+        let runtime_handle = RuntimeHandle::new(
+            &scheduler,
+            &task_id_generator,
+        );
+        let worker_pool = WorkerPool::new(scheduler.clone(), 4,runtime_handle);
         assert_eq!(Arc::strong_count(&scheduler),6);
 
         let (poll_tx,poll_rx) = mpsc::channel();
@@ -630,7 +680,13 @@ mod tests{
         let scheduler = Arc::new(Scheduler::new());
         assert_eq!(Arc::strong_count(&scheduler),1);
 
-        let worker_pool = WorkerPool::new(scheduler.clone(), 4);
+        let task_id_generator = Arc::new(TaskIdGenerator::new());
+
+        let runtime_handle = RuntimeHandle::new(
+            &scheduler,
+            &task_id_generator,
+        );
+        let worker_pool = WorkerPool::new(scheduler.clone(), 4,runtime_handle);
         assert_eq!(Arc::strong_count(&scheduler),6);
 
         let (poll_tx_2, poll_rx_2) = mpsc::channel();
@@ -735,8 +791,14 @@ mod tests{
     fn test_worker_pool_concurrent_registration_and_shutdown(){
         let scheduler = Arc::new(Scheduler::new());
         assert_eq!(Arc::strong_count(&scheduler),1);
+        let task_id_generator = Arc::new(TaskIdGenerator::new());
 
-        let worker_pool = WorkerPool::new(scheduler.clone(), 4);
+        let runtime_handle = RuntimeHandle::new(
+            &scheduler,
+            &task_id_generator,
+        );
+
+        let worker_pool = WorkerPool::new(scheduler.clone(), 4,runtime_handle);
         assert_eq!(Arc::strong_count(&scheduler),6);
 
         let total_polls1= Arc::new(AtomicUsize::new(0));
@@ -802,7 +864,13 @@ mod tests{
     #[test]
     fn test_worker_pool_mixed_workload() {
         let scheduler = Arc::new(Scheduler::new());
-        let worker_pool = WorkerPool::new(scheduler.clone(), 4);
+        let task_id_generator = Arc::new(TaskIdGenerator::new());
+
+        let runtime_handle = RuntimeHandle::new(
+            &scheduler,
+            &task_id_generator,
+        );
+        let worker_pool = WorkerPool::new(scheduler.clone(), 4,runtime_handle);
 
         assert_eq!(Arc::strong_count(&scheduler), 6);
 
@@ -976,7 +1044,13 @@ mod tests{
         assert_eq!(Arc::strong_count(&scheduler),1);
         let weak_scheduler = Arc::downgrade(&scheduler);
         let clone_ws = weak_scheduler.clone();
-        let worker_pool = WorkerPool::new(scheduler.clone(), 4);
+        let task_id_generator = Arc::new(TaskIdGenerator::new());
+
+        let runtime_handle = RuntimeHandle::new(
+            &scheduler,
+            &task_id_generator,
+        );
+        let worker_pool = WorkerPool::new(scheduler.clone(), 4,runtime_handle);
         assert_eq!(Arc::strong_count(&scheduler),6);
 
         let total_polls1= Arc::new(AtomicUsize::new(0));
@@ -1073,7 +1147,13 @@ mod tests{
         let scheduler = Arc::new(Scheduler::new());
         assert_eq!(Arc::strong_count(&scheduler),1);
 
-        let worker_pool = WorkerPool::new(scheduler.clone(), 4);
+        let task_id_generator = Arc::new(TaskIdGenerator::new());
+
+        let runtime_handle = RuntimeHandle::new(
+            &scheduler,
+            &task_id_generator,
+        );
+        let worker_pool = WorkerPool::new(scheduler.clone(), 4,runtime_handle);
         assert_eq!(Arc::strong_count(&scheduler),6);
 
         let mut tasks = Vec::with_capacity(1000);

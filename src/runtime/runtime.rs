@@ -18,8 +18,9 @@ pub struct Runtime {
 impl Runtime {
     pub fn new(worker_count: usize) -> Self {
         let scheduler = Arc::new(Scheduler::new());
-        let worker_pool = WorkerPool::new(scheduler.clone(), worker_count);
         let task_id_generator = Arc::new(TaskIdGenerator::new());
+        let runtime_handle = RuntimeHandle::new(&scheduler, &task_id_generator);
+        let worker_pool = WorkerPool::new(scheduler.clone(), worker_count,runtime_handle);
         Self {
             scheduler,
             worker_pool,
@@ -252,18 +253,18 @@ mod tests {
     fn test_runtime_handle_ownership(){
         let rt = RuntimeBuilder::new().worker_threads(4).build().unwrap();
         assert_eq!(Arc::strong_count(&rt.scheduler),6);
-        assert_eq!(Arc::strong_count(&rt.task_id_generator),1);
-        assert_eq!(Arc::weak_count(&rt.scheduler), 0);
+        assert_eq!(Arc::strong_count(&rt.task_id_generator),5);
+        assert_eq!(Arc::weak_count(&rt.scheduler), 4);
 
         let handle = rt.handle();
         assert_eq!(Arc::strong_count(&rt.scheduler),6);
-        assert_eq!(Arc::strong_count(&rt.task_id_generator),2);
-        assert_eq!(Arc::weak_count(&rt.scheduler), 1);
+        assert_eq!(Arc::strong_count(&rt.task_id_generator),6);
+        assert_eq!(Arc::weak_count(&rt.scheduler), 5);
 
         drop(handle);
         assert_eq!(Arc::strong_count(&rt.scheduler),6);
-        assert_eq!(Arc::strong_count(&rt.task_id_generator),1);
-        assert_eq!(Arc::weak_count(&rt.scheduler), 0);
+        assert_eq!(Arc::strong_count(&rt.task_id_generator),5);
+        assert_eq!(Arc::weak_count(&rt.scheduler), 4);
 
         rt.shutdown().unwrap();
     }
@@ -271,38 +272,38 @@ mod tests {
     fn test_runtime_handle_cloning(){
         let rt = RuntimeBuilder::new().worker_threads(4).build().unwrap();
         assert_eq!(Arc::strong_count(&rt.scheduler),6);
-        assert_eq!(Arc::weak_count(&rt.scheduler), 0);
-        assert_eq!(Arc::strong_count(&rt.task_id_generator),1);
+        assert_eq!(Arc::weak_count(&rt.scheduler), 4);
+        assert_eq!(Arc::strong_count(&rt.task_id_generator),5);
         
         let handle1 = rt.handle();
         assert_eq!(Arc::strong_count(&rt.scheduler),6);
-        assert_eq!(Arc::weak_count(&rt.scheduler), 1);
-        assert_eq!(Arc::strong_count(&rt.task_id_generator),2);
+        assert_eq!(Arc::weak_count(&rt.scheduler), 5);
+        assert_eq!(Arc::strong_count(&rt.task_id_generator),6);
     
         let handle2 = handle1.clone();        
         assert_eq!(Arc::strong_count(&rt.scheduler),6);
-        assert_eq!(Arc::weak_count(&rt.scheduler), 2);
-        assert_eq!(Arc::strong_count(&rt.task_id_generator),3);
+        assert_eq!(Arc::weak_count(&rt.scheduler), 6);
+        assert_eq!(Arc::strong_count(&rt.task_id_generator),7);
     
         let handle3 = handle1.clone();        
         assert_eq!(Arc::strong_count(&rt.scheduler),6);
-        assert_eq!(Arc::weak_count(&rt.scheduler), 3);
-        assert_eq!(Arc::strong_count(&rt.task_id_generator),4);
+        assert_eq!(Arc::weak_count(&rt.scheduler), 7);
+        assert_eq!(Arc::strong_count(&rt.task_id_generator),8);
     
         drop(handle1);
         assert_eq!(Arc::strong_count(&rt.scheduler),6);
-        assert_eq!(Arc::weak_count(&rt.scheduler), 2);
-        assert_eq!(Arc::strong_count(&rt.task_id_generator),3);
+        assert_eq!(Arc::weak_count(&rt.scheduler), 6);
+        assert_eq!(Arc::strong_count(&rt.task_id_generator),7);
         
         drop(handle2);
         assert_eq!(Arc::strong_count(&rt.scheduler),6);
-        assert_eq!(Arc::weak_count(&rt.scheduler), 1);
-        assert_eq!(Arc::strong_count(&rt.task_id_generator),2);
+        assert_eq!(Arc::weak_count(&rt.scheduler), 5);
+        assert_eq!(Arc::strong_count(&rt.task_id_generator),6);
         
         drop(handle3);
         assert_eq!(Arc::strong_count(&rt.scheduler),6);
-        assert_eq!(Arc::weak_count(&rt.scheduler), 0);
-        assert_eq!(Arc::strong_count(&rt.task_id_generator),1);
+        assert_eq!(Arc::weak_count(&rt.scheduler), 4);
+        assert_eq!(Arc::strong_count(&rt.task_id_generator),5);
 
         rt.shutdown().unwrap();
     }
