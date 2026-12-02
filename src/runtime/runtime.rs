@@ -68,7 +68,7 @@ impl Runtime {
 
 #[cfg(test)]
 mod tests {
-    use crate::{runtime::{builder::RuntimeBuilder, error::SpawnError, runtime::Runtime}, task::id::Id};
+    use crate::{runtime::{builder::RuntimeBuilder, context::enter, error::SpawnError, runtime::Runtime}, spawn, task::id::Id};
     use std::{future::poll_fn, sync::{Arc, Barrier, atomic::{AtomicUsize, Ordering}, mpsc}, task::Poll, thread, time::Duration};
 
     #[test]
@@ -490,5 +490,37 @@ mod tests {
 
         assert_eq!(success.load(Ordering::Relaxed)+rejected.load(Ordering::Relaxed),100);
         assert!(weak_scheduler.upgrade().is_none()) 
+    }
+
+    #[test]
+    fn test_global_spawn_id_exhaustion(){
+        let rt = Runtime::new(4);
+        rt.task_id_generator.set_last_id(u64::MAX-1);
+
+        let _guard = enter(rt.handle());
+        let counter = Arc::new(AtomicUsize::new(0));
+        let clone = counter.clone();
+
+        let r=spawn(async move {
+            clone.fetch_add(1, Ordering::Relaxed);
+        });
+
+        assert!(r.is_ok());
+
+        let clone = counter.clone();
+        let r=spawn(async move {
+            clone.fetch_add(1, Ordering::Relaxed);
+        });
+        assert_eq!(r,Err(SpawnError::IdExhausted));
+        let clone = counter.clone();
+        let r=spawn(async move {
+            clone.fetch_add(1, Ordering::Relaxed);
+        });
+        assert_eq!(r,Err(SpawnError::IdExhausted));
+    
+        drop(_guard);
+
+        rt.shutdown().unwrap();
+        assert_eq!(counter.load(Ordering::Relaxed),1);
     }
 }
