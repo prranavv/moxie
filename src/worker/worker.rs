@@ -1,6 +1,6 @@
 use std::{sync::Arc, thread::{self, JoinHandle}};
 
-use crate::{executor::executor::Executor, runtime::{context::{RuntimeContextGuard, enter}, handle::RuntimeHandle}, scheduler::scheduler::Scheduler};
+use crate::{executor::executor::Executor, runtime::{context::{enter}, handle::RuntimeHandle}, scheduler::scheduler::Scheduler};
 
 pub(crate) struct Worker{
     handle: JoinHandle<()>

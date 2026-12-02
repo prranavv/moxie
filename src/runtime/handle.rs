@@ -22,4 +22,9 @@ impl RuntimeHandle{
 
         spawn_task(&scheduler, &self.task_id_generator, future)
     }
+
+    #[cfg(test)]
+    pub(crate) fn same_runtime(&self, other: &Self) -> bool{
+        Weak::ptr_eq(&self.scheduler, &other.scheduler)
+    }
 }
