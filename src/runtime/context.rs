@@ -24,6 +24,7 @@ pub(crate) fn enter(handle: RuntimeHandle)->RuntimeContextGuard{
     RuntimeContextGuard { previous }
 }
 
+/// Guards must be dropped in reverse order of creation
 impl Drop for RuntimeContextGuard{
     fn drop(&mut self) {
         let previous = self.previous.take();
