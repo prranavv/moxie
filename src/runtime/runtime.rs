@@ -524,4 +524,30 @@ mod tests {
         rt.shutdown().unwrap();
         assert_eq!(counter.load(Ordering::Relaxed),1);
     }
+
+    #[test]
+    fn test_block_on_notification_survives_token_consumption(){
+        let (tx,rx)= mpsc::channel();
+        let t=thread::spawn(move ||{
+            let mut poll_counter =0;
+            let future = poll_fn(|cx|{
+                if poll_counter==1{
+                    return Poll::Ready(42);
+                }
+                poll_counter+=1;
+                cx.waker().wake_by_ref();
+                thread::park();
+                Poll::Pending
+            });
+
+            let rt = Runtime::new(4);
+            let r=rt.block_on(future);
+
+            rt.shutdown().unwrap();
+            tx.send(r).unwrap();
+        });
+        let r = rx.recv_timeout(Duration::from_secs(4)).unwrap();
+        assert_eq!(r,42);
+        t.join().unwrap();
+    }
 }
