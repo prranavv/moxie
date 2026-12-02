@@ -6,3 +6,5 @@ pub mod executor;
 mod worker;
 
 pub use waker::*;
+pub use runtime::spawn::spawn;
+pub use runtime::error::SpawnError;
