@@ -38,7 +38,8 @@ impl Runtime {
 
         let mut pinned_future = pin!(future);
 
-        let rawwaker = ThreadWaker::create_raw_waker();
+        let thread_waker=Arc::new(ThreadWaker::new());
+        let rawwaker = thread_waker.create_raw_waker();
         let waker = unsafe { Waker::from_raw(rawwaker) };
         let mut cx = Context::from_waker(&waker);
 
@@ -48,7 +49,7 @@ impl Runtime {
                     return val;
                 }
                 Poll::Pending => {
-                    thread::park();
+                    thread_waker.wait();
                 }
             }
         }

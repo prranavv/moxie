@@ -283,7 +283,8 @@ mod tests{
     fn test_task_poll_waiting(){
         let (task,_scheduler) = create_task(1);   
 
-        let rawwaker =  ThreadWaker::create_raw_waker();
+        let thread_waker = Arc::new(ThreadWaker::new());
+        let rawwaker =  thread_waker.create_raw_waker();
         let waker = unsafe{ Waker::from_raw(rawwaker) };
         let mut cx = Context::from_waker(&waker);
         
@@ -300,7 +301,8 @@ mod tests{
     fn test_task_poll_queue(){
         let (task,_scheduler) = create_task(1);   
 
-        let rawwaker =  ThreadWaker::create_raw_waker();
+        let thread_waker = Arc::new(ThreadWaker::new());
+        let rawwaker =  thread_waker.create_raw_waker();
         let waker = unsafe{ Waker::from_raw(rawwaker) };
         let mut cx = Context::from_waker(&waker);
 
@@ -323,7 +325,8 @@ mod tests{
         let weak_scheduler=Arc::downgrade(&scheduler);
         let task = Task::new(counter_future, id, weak_scheduler);
 
-        let rawwaker =  ThreadWaker::create_raw_waker();
+        let thread_waker = Arc::new(ThreadWaker::new());
+        let rawwaker =  thread_waker.create_raw_waker();
         let waker = unsafe{ Waker::from_raw(rawwaker) };
         let mut cx = Context::from_waker(&waker);
 
@@ -346,7 +349,8 @@ mod tests{
         let weak_scheduler=Arc::downgrade(&scheduler);
         let task = Task::new(counter_future, id, weak_scheduler);
 
-        let rawwaker =  ThreadWaker::create_raw_waker();
+        let thread_waker = Arc::new(ThreadWaker::new());
+        let rawwaker =  thread_waker.create_raw_waker();
         let waker = unsafe{ Waker::from_raw(rawwaker) };
         let mut cx = Context::from_waker(&waker);
 
