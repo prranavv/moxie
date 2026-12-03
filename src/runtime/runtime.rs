@@ -829,4 +829,18 @@ mod tests {
 
         rt.shutdown().unwrap();
     }
+
+    #[test]
+    fn test_handle_rejects_spawn_after_runtime_drop(){
+        let rt = Runtime::new(4);
+        let handle = rt.handle();
+        let scheduler = rt.scheduler.clone();
+
+        drop(rt);
+
+        let result=handle.spawn(async{});
+        assert_eq!(result,Err(SpawnError::RuntimeNotRunning));
+
+        drop(scheduler);
+    }
 }
