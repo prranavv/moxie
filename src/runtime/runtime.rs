@@ -1,11 +1,8 @@
 use crate::{
-    runtime::{context::{enter, enter_execution, is_executing}, error::SpawnError, handle::RuntimeHandle, spawn::spawn_task, task_id::TaskIdGenerator}, scheduler::scheduler::Scheduler, waker::waker::ThreadWaker, worker::worker_pool::WorkerPool,
+    RuntimeBuildError, runtime::{context::{enter, enter_execution, is_executing}, error::SpawnError, handle::RuntimeHandle, spawn::spawn_task, task_id::TaskIdGenerator}, scheduler::scheduler::Scheduler, waker::waker::ThreadWaker, worker::worker_pool::WorkerPool,
 };
 use std::{
-    future::Future,
-    pin::pin,
-    sync::Arc,
-    task::{Context, Poll, Waker},
+    future::Future, pin::pin, sync::Arc, task::{Context, Poll, Waker},
 };
 
 pub struct Runtime {
@@ -16,15 +13,21 @@ pub struct Runtime {
 
 impl Runtime {
     pub fn new(worker_count: usize) -> Self {
+        Self::try_new(worker_count).unwrap_or_else(|e| panic!("Failed to create runtime: {}",e))
+    }
+
+    pub fn try_new(worker_count: usize)->Result<Self,RuntimeBuildError>{
+        if worker_count==0{
+            return Err(RuntimeBuildError::InvalidWorkerCount)
+        };
         let scheduler = Arc::new(Scheduler::new());
         let task_id_generator = Arc::new(TaskIdGenerator::new());
         let runtime_handle = RuntimeHandle::new(&scheduler, &task_id_generator);
-        let worker_pool = WorkerPool::new(scheduler.clone(), worker_count,runtime_handle);
-        Self {
-            scheduler,
-            worker_pool:Some(worker_pool),
-            task_id_generator,
-        }
+        let worker_pool = WorkerPool::new(scheduler.clone(), worker_count,runtime_handle)
+                .map_err(|e|RuntimeBuildError::ThreadCreationFailed(e))?;
+        Ok(
+            Self { scheduler, worker_pool: Some(worker_pool), task_id_generator }
+        )
     }
 
     pub fn shutdown(mut self) -> std::thread::Result<()> {
@@ -101,7 +104,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "Worker module: worker count must be greater than 0")]
+    #[should_panic(expected = "Failed to create runtime: Worker count can't be zero")]
     fn test_runtime_zero_workers() {
         let _rt = Runtime::new(0);
     }

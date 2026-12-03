@@ -1,20 +1,29 @@
-use std::{error::Error, fmt::Display};
+use std::{error::Error, fmt::Display, io};
 
 #[non_exhaustive]
-#[derive(Debug,PartialEq,Eq)]
+#[derive(Debug)]
 pub enum RuntimeBuildError{
-    InvalidWorkerCount
+    InvalidWorkerCount,
+    ThreadCreationFailed(io::Error)
 }
 
 impl Display for RuntimeBuildError{
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self{
-            Self::InvalidWorkerCount=>write!(f, "Worker count can't be zero")
+            Self::InvalidWorkerCount=>write!(f, "Worker count can't be zero"),
+            Self::ThreadCreationFailed(e)=>write!(f,"Error while creating a thread: {}",e)
         }
     }
 }
 
-impl Error for RuntimeBuildError {}
+impl Error for RuntimeBuildError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self{
+            Self::InvalidWorkerCount=>None,
+            Self::ThreadCreationFailed(e)=>Some(e)
+        }
+    }
+}
 
 #[non_exhaustive]
 #[derive(Debug,PartialEq, Eq)]

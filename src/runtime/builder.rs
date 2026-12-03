@@ -20,12 +20,7 @@ impl RuntimeBuilder {
     }
 
     pub fn build(self)->Result<Runtime,RuntimeBuildError>{
-        if self.worker_count==0{
-            return Err(RuntimeBuildError::InvalidWorkerCount)
-        };
-
-        let rt =  Runtime::new(self.worker_count);
-        Ok(rt)
+        Runtime::try_new(self.worker_count)
     }
 }
 

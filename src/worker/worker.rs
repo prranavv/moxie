@@ -7,14 +7,14 @@ pub(crate) struct Worker{
 }
 
 impl Worker {
-    pub(crate) fn spawn(scheduler: Arc<Scheduler>, runtime_handle: RuntimeHandle)->Self{
-        let handle=thread::spawn(move||{
+    pub(crate) fn spawn(scheduler: Arc<Scheduler>, runtime_handle: RuntimeHandle)->std::io::Result<Self>{
+        let handle=thread::Builder::new().spawn(move||{
             let _execution_guard = enter_execution().expect("Worker invariant violated: execution already active");
             let _context_guard =enter(runtime_handle);
             let executor = Executor::new(scheduler);
             executor.run()
-        });
-        Self{handle}
+        })?;
+        Ok(Self{handle})
     }
 
     pub(crate) fn join(self)->thread::Result<()>{
@@ -40,7 +40,7 @@ mod tests{
             &task_id_generator,
         );
 
-        let w=Worker::spawn(scheduler.clone(),runtime_handle);
+        let w=Worker::spawn(scheduler.clone(),runtime_handle).unwrap();
         assert_eq!(Arc::strong_count(&scheduler),2);
 
         scheduler.initiate_shutdown();
@@ -96,7 +96,7 @@ mod tests{
             &scheduler,
             &task_id_generator,
         );
-        let w = Worker::spawn(scheduler.clone(),runtime_handle);
+        let w = Worker::spawn(scheduler.clone(),runtime_handle).unwrap();
 
         let start = Instant::now();
         
@@ -162,7 +162,7 @@ mod tests{
             &task_id_generator,
         );
         
-        let w = Worker::spawn(scheduler.clone(),runtime_handle);
+        let w = Worker::spawn(scheduler.clone(),runtime_handle).unwrap();
 
         let _rec = poll_rx.recv_timeout(Duration::from_secs(5)).unwrap();
         assert!(scheduler.initiate_shutdown());
@@ -222,7 +222,7 @@ mod tests{
             &task_id_generator,
         );
 
-        let worker = Worker::spawn(scheduler.clone(),runtime_handle);
+        let worker = Worker::spawn(scheduler.clone(),runtime_handle).unwrap();
         let start = Instant::now();
 
         while !worker.handle.is_finished() {
