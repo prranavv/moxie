@@ -8,12 +8,23 @@ pub(crate) struct WorkerPool{
 }
 
 impl WorkerPool {
-    pub(crate) fn new(scheduler: Arc<Scheduler>,worker_count:usize,runtime_handle: RuntimeHandle)->std::io::Result<Self>{
+
+    fn new_with_spawner<F>(
+        scheduler: Arc<Scheduler>,
+        worker_count: usize,
+        runtime_handle: RuntimeHandle,
+        mut spawner: F,
+    ) -> std::io::Result<Self>
+    where
+        F: FnMut(
+            Arc<Scheduler>,
+            RuntimeHandle,
+        ) -> std::io::Result<Worker>{
         assert!(worker_count>0, "Worker module: worker count must be greater than 0");
         let mut workers = Vec::with_capacity(worker_count);
 
         for _  in 0..worker_count{
-            let worker = Worker::spawn(scheduler.clone(),runtime_handle.clone());
+            let worker = spawner(scheduler.clone(),runtime_handle.clone());
             match worker{
                 Ok(worker)=> workers.push(worker),
                 Err(e)=> {
@@ -27,6 +38,10 @@ impl WorkerPool {
            
         };
         Ok(Self { scheduler, workers })
+    }
+
+    pub(crate) fn new(scheduler: Arc<Scheduler>,worker_count:usize,runtime_handle: RuntimeHandle)->std::io::Result<Self>{
+        Self::new_with_spawner(scheduler, worker_count, runtime_handle, Worker::spawn)
     }
 
     pub(crate) fn shutdown(self)->std::thread::Result<()>{
@@ -59,8 +74,8 @@ impl WorkerPool {
 
 #[cfg(test)]
 mod tests{
-    use std::{collections::HashSet, future::{poll_fn}, sync::{Arc, Barrier, atomic::{AtomicUsize, Ordering}, mpsc}, task::Poll, thread::{self, ThreadId}, time::{Duration, Instant}}; 
-    use crate::{runtime::{handle::RuntimeHandle, task_id::TaskIdGenerator}, scheduler::{error::RegisterTaskError, scheduler::Scheduler}, task::{id::Id, scheduling_state::ScheduleState, task::Task}, waker::task_waker::TaskWaker, worker::worker_pool::WorkerPool};
+    use std::{collections::HashSet, future::poll_fn, io, sync::{Arc, Barrier, atomic::{AtomicUsize, Ordering}, mpsc}, task::Poll, thread::{self, ThreadId}, time::{Duration, Instant}}; 
+    use crate::{runtime::{handle::RuntimeHandle, task_id::TaskIdGenerator}, scheduler::{error::RegisterTaskError, scheduler::Scheduler}, task::{id::Id, scheduling_state::ScheduleState, task::Task}, waker::task_waker::TaskWaker, worker::{worker::Worker, worker_pool::WorkerPool}};
 
     #[test]
     fn test_worker_pool_scheduler_ownership(){
@@ -1251,5 +1266,72 @@ mod tests{
         assert!(weak_tasks.iter().all(|task| task.upgrade().is_none()));
         assert!(scheduler.pop_task().is_none());
         assert_eq!(Arc::strong_count(&scheduler), 1);
+    }
+
+    #[test]
+    fn test_worker_pool_first_worker_creation_failure(){
+        let scheduler = Arc::new(Scheduler::new());
+        assert_eq!(Arc::strong_count(&scheduler),1);
+
+        let task_id_generator = Arc::new(TaskIdGenerator::new());
+
+        let runtime_handle = RuntimeHandle::new(
+            &scheduler,
+            &task_id_generator,
+        );
+
+        let mut counter =0;
+        let worker_pool=WorkerPool::new_with_spawner(scheduler.clone(), 4, runtime_handle, |_s,_r|{
+            counter+=1;
+            return Err(io::Error::new(
+                io::ErrorKind::Other,
+                "Custom Error"
+            ))
+        });
+        assert!(worker_pool.is_err());
+
+        let error = worker_pool.err().unwrap();
+        assert_eq!(error.kind(),std::io::ErrorKind::Other);
+        assert_eq!(error.to_string(),"Custom Error");
+        assert_eq!(counter,1);
+
+        let x=scheduler.initiate_shutdown();
+        assert!(!x);
+    }
+
+    #[test]
+    fn test_worker_pool_partial_creation_failure(){
+        let scheduler = Arc::new(Scheduler::new());
+        assert_eq!(Arc::strong_count(&scheduler),1);
+
+        let task_id_generator = Arc::new(TaskIdGenerator::new());
+
+        let runtime_handle = RuntimeHandle::new(
+            &scheduler,
+            &task_id_generator,
+        );
+
+        let mut counter =0;
+        let worker_pool=WorkerPool::new_with_spawner(scheduler.clone(), 4, runtime_handle, |s,r|{
+            counter+=1;
+            if counter==3{
+               return Err(io::Error::new(
+                    io::ErrorKind::Other,
+                    "Custom Error"
+                )) 
+            };
+            Worker::spawn(s, r)
+        });
+
+        assert!(worker_pool.is_err());
+
+        let error = worker_pool.err().unwrap();
+        assert_eq!(error.kind(),std::io::ErrorKind::Other);
+        assert_eq!(error.to_string(),"Custom Error");
+        assert_eq!(counter,3);
+        assert_eq!(Arc::strong_count(&scheduler), 1);
+
+        let x=scheduler.initiate_shutdown();
+        assert!(!x);
     }
 }

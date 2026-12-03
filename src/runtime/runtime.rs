@@ -17,13 +17,27 @@ impl Runtime {
     }
 
     pub fn try_new(worker_count: usize)->Result<Self,RuntimeBuildError>{
+        Self::try_new_with_pool_factory(worker_count, WorkerPool::new)
+    }
+
+    fn try_new_with_pool_factory<F>(
+        worker_count: usize,
+        pool_factory: F,
+    ) -> Result<Self, RuntimeBuildError>
+    where
+        F: FnOnce(
+            Arc<Scheduler>,
+            usize,
+            RuntimeHandle,
+        ) -> std::io::Result<WorkerPool>{
+
         if worker_count==0{
             return Err(RuntimeBuildError::InvalidWorkerCount)
         };
         let scheduler = Arc::new(Scheduler::new());
         let task_id_generator = Arc::new(TaskIdGenerator::new());
         let runtime_handle = RuntimeHandle::new(&scheduler, &task_id_generator);
-        let worker_pool = WorkerPool::new(scheduler.clone(), worker_count,runtime_handle)
+        let worker_pool = pool_factory(scheduler.clone(), worker_count, runtime_handle)
                 .map_err(|e|RuntimeBuildError::ThreadCreationFailed(e))?;
         Ok(
             Self { scheduler, worker_pool: Some(worker_pool), task_id_generator }
@@ -88,7 +102,7 @@ impl Drop for Runtime{
 
 #[cfg(test)]
 mod tests {
-    use crate::{runtime::{builder::RuntimeBuilder, context::{current_handle, enter, is_executing}, error::SpawnError, handle::RuntimeHandle, runtime::Runtime}, spawn, task::id::Id};
+    use crate::{RuntimeBuildError, runtime::{builder::RuntimeBuilder, context::{current_handle, enter, is_executing}, error::SpawnError, handle::RuntimeHandle, runtime::Runtime}, spawn, task::id::Id};
     use std::{cell::{Cell, RefCell}, future::poll_fn, panic::{AssertUnwindSafe, catch_unwind}, pin::{Pin, pin}, rc::Rc, sync::{Arc, Barrier, Mutex, atomic::{AtomicUsize, Ordering}, mpsc::{self, channel}}, task::{Context, Poll, Waker}, thread, time::{Duration, Instant}};
 
     #[test]
@@ -1036,5 +1050,38 @@ mod tests {
         assert!(weak_scheduler.upgrade().is_none());
         drop(_guard);
         assert!(current_handle().is_none());
+    }
+
+    #[test]
+    fn test_try_new_zero_workers(){
+        let rt = Runtime::try_new(0);
+        assert!(matches!(rt, Err(RuntimeBuildError::InvalidWorkerCount)));
+    }
+
+    #[test]
+    fn test_try_new_valid_worker_count(){
+        let rt = Runtime::try_new(4).unwrap();
+        rt.shutdown().unwrap();
+    }
+
+    #[test]
+    fn test_runtime_thread_creation_failure(){
+        let mut counter=0;
+        let rt = Runtime::try_new_with_pool_factory(4, |_a,_s,_h|{
+            counter += 1;
+            Err(std::io::Error::other("Simulated pool creation failure"))
+        });
+
+        assert!(rt.is_err());
+    
+        match rt {
+            Err(RuntimeBuildError::ThreadCreationFailed(e)) => {
+                assert_eq!(e.kind(), std::io::ErrorKind::Other);
+                assert_eq!(e.to_string(), "Simulated pool creation failure");
+            }
+            _ => panic!("Expected ThreadCreationFailed"),
+        };
+
+        assert_eq!(counter,1);
     }
 }
