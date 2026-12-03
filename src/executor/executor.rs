@@ -36,6 +36,7 @@ impl Executor {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn run_once(&self)->bool{
         let opt_task = self.scheduler.pop_task();
         let task = match opt_task{
@@ -47,6 +48,7 @@ impl Executor {
         true
     }
 
+    #[cfg(test)]
     pub(crate) fn run_until_idle(&self){
         while self.run_once(){}
     }
