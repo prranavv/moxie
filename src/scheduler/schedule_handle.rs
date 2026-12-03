@@ -2,7 +2,7 @@ use std::sync::{Arc, Weak};
 
 use crate::task::task::Task;
 
-pub struct ScheduleHandle{
+pub(crate) struct ScheduleHandle{
     task: Weak<Task>
 }
 

@@ -2,13 +2,13 @@ use std::{collections::{HashMap, VecDeque, hash_map::Entry}, sync::{Arc, Condvar
 
 use crate::{scheduler::{active_task_registry::ActiveTaskRegistry, error::RegisterTaskError, lifecycle::SchedulerLifecycle}, task::{scheduling_state::ScheduleState, task::Task}};
 
-pub struct SchedulerState{
+struct SchedulerState{
     ready_queue:VecDeque<Arc<Task>>,
     active_task_registry: ActiveTaskRegistry,
     lifecycle: SchedulerLifecycle
 }
 
-pub struct Scheduler{
+pub(crate) struct Scheduler{
     state: Mutex<SchedulerState>,
     task_available: Condvar
 }

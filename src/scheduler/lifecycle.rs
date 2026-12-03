@@ -1,5 +1,5 @@
 #[derive(Clone,Copy,PartialEq, Eq,Debug)]
-pub enum SchedulerLifecycle{
+pub(crate) enum SchedulerLifecycle{
     Running,
     ShuttingDown,
     Stopped
