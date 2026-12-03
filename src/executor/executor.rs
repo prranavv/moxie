@@ -2,21 +2,49 @@ use std::{sync::Arc, task::Context};
 
 use crate::{scheduler::scheduler::Scheduler, task::{poll::TaskPollResult, task::Task}, waker::task_waker::TaskWaker, };
 
+/// Drives spawned tasks on a worker thread using the shared scheduler.
+///
+/// Each executor holds a strong scheduler reference. Task polling takes place
+/// outside the scheduler lock, so other workers can retrieve tasks and wakers
+/// can schedule work while a future is being polled.
+///
+/// The executor must process each successful poll outcome exactly once. A panic
+/// from user code currently unwinds out of the executor; task panic isolation
+/// and recovery of the affected task's scheduling state are not implemented.
 pub(crate) struct Executor{
     scheduler: Arc<Scheduler>
 }
 
 impl Executor {
+    /// Creates an executor sharing the scheduler's lifetime through `Arc`.
     pub(crate) fn new(scheduler: Arc<Scheduler>)->Self{
         Self { scheduler }
     }
 
+    /// Creates a task-specific waker and attempts one poll of its future.
+    ///
+    /// The task state machine, not the executor or the waker, grants exclusive
+    /// polling rights. Production callers must first retrieve the task from
+    /// the ready queue; tests may deliberately exercise rejected attempts.
+    /// The waker uses weak task ownership, so retaining it does not keep a
+    /// completed task alive.
     fn poll_task(&self,task: &Arc<Task>)->TaskPollResult{
         let waker = TaskWaker::create_waker(task);
         let mut cx = Context::from_waker(&waker);
         task.poll_future(&mut cx)
     }
 
+    /// Performs the scheduler-side action corresponding to one poll outcome.
+    ///
+    /// `Completed` removes the task from the active registry. `Requeue` must
+    /// insert it exactly once; the task has already transitioned to `Queued`.
+    /// `Waiting` requires no action because the registry retains the task and
+    /// a concurrent wake may already have scheduled it again.
+    ///
+    /// # Panics
+    ///
+    /// A rejected poll of a retrieved task, failed removal of a completed task,
+    /// or failed requeue indicates a violation of the scheduler/task protocol.
     fn handle_poll_result(&self,task:Arc<Task>,result:TaskPollResult){
         match result {
             TaskPollResult::Completed=>{
@@ -27,6 +55,8 @@ impl Executor {
                 panic!("Executor invariant violated: polling a retrieved task was rejected")
             },
             TaskPollResult::Requeue=>{
+                // Do not call schedule_task here: notify() would coalesce a
+                // wake for the already-Queued task instead of inserting it.
                 let r=self.scheduler.requeue_task(task);
                 assert!(r,"Executor invariant violated: task requeue failed")
             },
@@ -36,6 +66,8 @@ impl Executor {
         }
     }
 
+    /// Test-only, nonblocking attempt to retrieve and process one ready task.
+    /// Returns false if the queue is empty at the instant of retrieval.
     #[cfg(test)]
     fn run_once(&self)->bool{
         let opt_task = self.scheduler.pop_task();
@@ -48,11 +80,22 @@ impl Executor {
         true
     }
 
+    /// Test-only helper that polls until no ready task is observed.
+    /// An empty queue does not imply that all registered tasks have completed.
     #[cfg(test)]
     fn run_until_idle(&self){
         while self.run_once(){}
     }
 
+    /// Runs the worker's execution loop until the scheduler reports `Stopped`.
+    ///
+    /// The scheduler waits on its condition variable when the ready queue is
+    /// empty. During graceful shutdown, registered tasks may still be woken
+    /// and requeued. There is no busy polling of an empty queue here.
+    ///
+    /// A pending task that is never woken or a future that never completes can
+    /// prevent the loop from terminating. Panics from polling or invariant
+    /// checks propagate to the worker thread.
     pub(crate) fn run(&self){
         while let Some(t) = self.scheduler.wait_for_task() {
             let result=self.poll_task(&t);

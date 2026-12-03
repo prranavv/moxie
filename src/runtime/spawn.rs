@@ -2,6 +2,17 @@ use std::sync::Arc;
 
 use crate::{runtime::{context::current_handle, error::SpawnError, task_id::TaskIdGenerator}, scheduler::{error::RegisterTaskError, scheduler::Scheduler}, task::task::Task};
 
+/// Registers and schedules a new task on the supplied scheduler.
+///
+/// The task ID generator must belong to the same runtime as the scheduler.
+/// IDs are allocated before registration; a rejected registration may
+/// therefore consume an ID. Successful registration must be followed by
+/// exactly one initial scheduling request.
+///
+/// # Panics
+///
+/// Panics on duplicate task IDs or failure to schedule a newly registered
+/// task, both of which indicate internal invariant violations.
 pub(crate) fn spawn_task<F>(
     scheduler: &Arc<Scheduler>,
     task_id_generator: &TaskIdGenerator,
@@ -33,6 +44,63 @@ where F: Future<Output = ()> + Send + 'static
     Ok(())
 }
 
+/// Spawns an asynchronous task on the runtime associated with the calling thread.
+///
+/// The current runtime context is established while executing a root future
+/// through [`crate::Runtime::block_on`] or while executing tasks on a
+/// Moxie worker thread. This function uses that context to select the runtime.
+///
+/// Creating a runtime does not itself establish a context on the calling
+/// thread. For submission outside a context, use [`crate::Runtime::spawn`]
+/// or [`crate::RuntimeHandle::spawn`] instead.
+///
+/// The submitted future must implement `Send`, satisfy the `'static`
+/// lifetime bound, and return `()`. A successful result indicates that the
+/// task was accepted, not that it has completed. The task may start before
+/// this function returns.
+///
+/// # Errors
+///
+/// - [`SpawnError::NoRuntimeContext`] if no runtime context is available
+///   on the calling thread.
+/// - [`SpawnError::RuntimeNotRunning`] if the associated scheduler is
+///   unavailable or no longer accepts new tasks.
+/// - [`SpawnError::IdExhausted`] if the runtime cannot allocate another
+///   unique task ID.
+///
+/// # Panics
+///
+/// Panics if an internal task registration or initial scheduling
+/// invariant is violated.
+///
+/// # Examples
+///
+/// Spawning from within a root future:
+///
+/// ```
+/// use moxie::{spawn, Runtime};
+///
+/// let rt = Runtime::new(2);
+/// rt.block_on(async {
+///     spawn(async {
+///         println!("Running on a Moxie worker");
+///     }).unwrap();
+/// });
+/// rt.shutdown().unwrap();
+/// ```
+///
+/// Calling outside a runtime context:
+///
+/// ```
+/// use moxie::{spawn, SpawnError};
+///
+/// assert!(matches!(spawn(async {}), Err(SpawnError::NoRuntimeContext)));
+/// ```
+///
+/// # Limitations
+///
+/// No task join handle is returned; individual tasks cannot be awaited
+/// or cancelled through this API.
 pub fn spawn<F>(future: F) -> Result<(), SpawnError>
 where
     F: Future<Output = ()> + Send + 'static

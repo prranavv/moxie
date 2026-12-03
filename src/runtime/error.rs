@@ -1,9 +1,24 @@
 use std::{error::Error, fmt::Display, io};
 
+/// An error returned when runtime construction fails.
+///
+/// This type is returned by [`crate::Runtime::try_new`] and
+/// [`crate::RuntimeBuilder::build`]. It implements [`Error`] and
+/// [`Display`], and preserves the underlying I/O error when worker
+/// thread creation fails.
+///
+/// This enum is non-exhaustive. External callers must include a
+/// fallback arm when matching its variants, as future versions may
+/// introduce additional errors.
 #[non_exhaustive]
 #[derive(Debug)]
 pub enum RuntimeBuildError{
+    /// The requested number of worker threads is zero.
     InvalidWorkerCount,
+    /// The operating system failed to create a worker thread.
+    ///
+    /// Contains the original [`io::Error`], which is also accessible
+    /// through [`Error::source`].
     ThreadCreationFailed(io::Error)
 }
 
@@ -25,11 +40,30 @@ impl Error for RuntimeBuildError {
     }
 }
 
+/// An error returned when an asynchronous task cannot be submitted.
+///
+/// This type is returned by [`crate::Runtime::spawn`],
+/// [`crate::RuntimeHandle::spawn`], and [`crate::spawn()`].
+///
+/// This enum is non-exhaustive. External callers must include a
+/// fallback arm when matching its variants.
 #[non_exhaustive]
 #[derive(Debug,PartialEq, Eq)]
 pub enum SpawnError{
+    /// The runtime has exhausted its task ID space.
+    ///
+    /// No further unique task IDs can be allocated by this runtime.
     IdExhausted,
+    /// The target runtime is unavailable or is no longer accepting new tasks.
+    ///
+    /// This can occur when shutdown has begun or when a runtime handle
+    /// outlives its scheduler.
     RuntimeNotRunning,
+    /// No Moxie runtime context is associated with the calling thread.
+    ///
+    /// Returned by the global [`crate::spawn()`] function when it is called
+    /// outside a runtime context. Explicit runtime or handle spawning
+    /// does not require such a context.
     NoRuntimeContext
 }
 

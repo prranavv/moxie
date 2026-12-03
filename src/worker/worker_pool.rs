@@ -2,6 +2,12 @@ use std::sync::Arc;
 
 use crate::{runtime::handle::RuntimeHandle, scheduler::scheduler::Scheduler, worker::worker::Worker};
 
+/// Owns worker join handles and a shared scheduler reference.
+///
+/// The workers execute independently of this value; dropping their join
+/// handles detaches the threads rather than terminating them. The runtime
+/// must initiate scheduler shutdown before dropping the pool, or consume it
+/// through `shutdown` to wait for termination.
 pub(crate) struct WorkerPool{
     scheduler: Arc<Scheduler>,
     workers: Vec<Worker>
@@ -9,6 +15,27 @@ pub(crate) struct WorkerPool{
 
 impl WorkerPool {
 
+    /// Shared construction path with an injectable worker spawner.
+    ///
+    /// `FnMut` allows the factory to retain state across creation attempts,
+    /// including a test counter used to inject a deterministic failure.
+    /// Each successful call transfers one worker's join handle to the pool.
+    ///
+    /// On a returned creation error, initiate scheduler shutdown and join the
+    /// workers already created before returning the original error. Production
+    /// construction uses a fresh scheduler with no registered tasks; this is
+    /// why failure cleanup can stop idle workers without draining user work.
+    /// If used with an existing scheduler, registered tasks may delay cleanup.
+    ///
+    /// The supplied handle must refer to the same runtime as the scheduler.
+    /// The factory must return each successfully created worker or clean up
+    /// any resources it creates before returning an error. This path handles
+    /// returned errors, not arbitrary panics from the injected factory.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `worker_count` is zero. Allocation failures and other panics
+    /// are not converted into thread creation errors.
     fn new_with_spawner<F>(
         scheduler: Arc<Scheduler>,
         worker_count: usize,
@@ -21,6 +48,8 @@ impl WorkerPool {
             RuntimeHandle,
         ) -> std::io::Result<Worker>{
         assert!(worker_count>0, "Worker module: worker count must be greater than 0");
+        // Reserve the vector before starting threads so ordinary pushes do
+        // not require growing the vector during partial construction.
         let mut workers = Vec::with_capacity(worker_count);
 
         for _  in 0..worker_count{
@@ -28,8 +57,14 @@ impl WorkerPool {
             match worker{
                 Ok(worker)=> workers.push(worker),
                 Err(e)=> {
+                    // Dropping JoinHandles alone would leave existing workers
+                    // detached and potentially waiting on the scheduler forever.
                     scheduler.initiate_shutdown();
                     for w in workers{
+                        // Ignore a returned worker panic rather than short-circuit
+                        // cleanup or replace the original thread creation error.
+                        // A custom panic payload with a panicking destructor is
+                        // not isolated by this implementation.
                         let _= w.join();
                     } 
                     return Err(e)
@@ -40,25 +75,49 @@ impl WorkerPool {
         Ok(Self { scheduler, workers })
     }
 
+    /// Starts the configured number of real worker threads.
+    ///
+    /// Returns the underlying I/O error if a thread cannot be created, after
+    /// the partial-construction cleanup described by `new_with_spawner`.
+    /// The caller must provide a nonzero worker count and a matching runtime
+    /// handle. Runtime construction validates the count before reaching here.
     pub(crate) fn new(scheduler: Arc<Scheduler>,worker_count:usize,runtime_handle: RuntimeHandle)->std::io::Result<Self>{
         Self::new_with_spawner(scheduler, worker_count, runtime_handle, Worker::spawn)
     }
 
+    /// Requests graceful scheduler shutdown, then consumes and joins the pool.
+    ///
+    /// Must be called from outside the pool's worker threads. Runtime-level
+    /// execution guards enforce the public API restriction on shutdown.
+    /// Pending tasks can delay shutdown indefinitely, and an unisolated task
+    /// panic can prevent other workers from reaching the stopped state.
+    /// Returns the first worker panic payload in join order if all joins finish.
     pub(crate) fn shutdown(self)->std::thread::Result<()>{
         self.initiate_shutdown();
         self.join_workers()
     }
 
+    /// Stops accepting new tasks and lets registered tasks drain.
+    /// Does not join workers; acquiring the scheduler mutex may briefly block.
+    /// Repeated requests are harmless because the scheduler owns its lifecycle.
     pub(crate) fn initiate_shutdown(&self){
         self.scheduler.initiate_shutdown();
     }
 
+    /// Joins each worker in vector order, retaining the first returned panic.
+    ///
+    /// The caller must have initiated shutdown first (or otherwise ensured
+    /// worker termination), and must not attempt to join the calling thread.
+    /// A returned join error does not normally short-circuit later joins.
+    /// There is no timeout or panic-payload destructor isolation.
     fn join_workers(self)->std::thread::Result<()>{
         let mut first_error = None;
 
         for w in self.workers{
             let x =w.join();
             if let Err(x)=x{
+                // Keep the first error in join order, not necessarily the
+                // first panic in chronological order.
                 if first_error.is_none(){
                     first_error=Some(x);
                 }

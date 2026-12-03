@@ -2,27 +2,51 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::task::id::Id;
 
+/// Allocates monotonically increasing task IDs within a single runtime.
+///
+/// A runtime and its handles share this generator. Zero is the initial
+/// sentinel; successful allocations range from 1 through u64::MAX.
+/// IDs are never recycled by production code, including when task registration
+/// later fails. IDs from different runtime instances need not be distinct.
 pub(crate) struct TaskIdGenerator{
     last_id: AtomicU64
 }
 
 impl TaskIdGenerator {
+    /// Initializes a fresh generator with no IDs allocated.
     pub(crate) fn new()->Self{
         let n = AtomicU64::new(0);
         Self { last_id: n }
     }
 
+    /// Atomically reserves the next ID or returns None when exhausted.
+    ///
+    /// The successful read-modify-write is the allocation's linearization
+    /// point. Concurrent calls cannot reserve the same value. Completion
+    /// order of callers need not match their numerical ID order.
+    ///
+    /// Relaxed ordering is sufficient because only the atomic counter's
+    /// modification order is needed for uniqueness. Publishing tasks and
+    /// synchronizing their state are separate scheduler responsibilities.
+    /// Exhaustion is permanent in production: checked_add prevents wrapping.
     pub(crate) fn allocate(&self)->Option<Id>{
         let previous = &self.last_id;
+        // The update closure may be retried under contention, so it must
+        // have no side effects beyond computing the proposed next value.
         let x=previous.try_update(
             Ordering::Relaxed, 
             Ordering::Relaxed,
              |x|{ x.checked_add(1) });
         match x{
+            // try_update returns the previous value on success. The checked
+            // increment already succeeded, so adding one here cannot overflow.
             Ok(x)=>Some(Id(x+1)),
             Err(_)=>None
         }
     }
+    /// Test-only counter override for exercising the exhaustion boundary.
+    /// Must not be used to reset IDs while other allocations or registered
+    /// tasks rely on uniqueness. Production code never rewinds this counter.
     #[cfg(test)]
     pub(crate) fn set_last_id(&self, id: u64){
         self.last_id.store(id, Ordering::Relaxed);

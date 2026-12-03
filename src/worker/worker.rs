@@ -2,21 +2,45 @@ use std::{sync::Arc, thread::{self, JoinHandle}};
 
 use crate::{executor::executor::Executor, runtime::{context::{enter, enter_execution}, handle::RuntimeHandle}, scheduler::scheduler::Scheduler};
 
+/// Owns the join handle of one OS thread running a Moxie executor.
+///
+/// The thread holds its own scheduler reference until execution ends. Dropping
+/// this handle detaches the thread; it does not request scheduler shutdown.
 pub(crate) struct Worker{
     handle: JoinHandle<()>
 }
 
 impl Worker {
+    /// Starts a worker with the scheduler and matching runtime handle.
+    ///
+    /// Returns an I/O error if the OS cannot create the thread. The closure
+    /// owns its scheduler and handle; no caller stack references are borrowed.
+    /// Runtime context is installed on the new thread before the executor runs,
+    /// enabling global spawning and preventing nested runtime execution.
+    ///
+    /// Successful creation returns a join handle, not a guarantee that the
+    /// worker has entered its loop or will finish without panicking.
     pub(crate) fn spawn(scheduler: Arc<Scheduler>, runtime_handle: RuntimeHandle)->std::io::Result<Self>{
         let handle=thread::Builder::new().spawn(move||{
+            // A freshly created worker must not already be executing Moxie.
+            // Keep both guards alive until the executor has been dropped.
             let _execution_guard = enter_execution().expect("Worker invariant violated: execution already active");
             let _context_guard =enter(runtime_handle);
+            // Reverse declaration-order destruction drops the executor, then
+            // restores the runtime context, then clears the execution flag.
+            // This also applies during ordinary panic unwinding.
             let executor = Executor::new(scheduler);
             executor.run()
         })?;
         Ok(Self{handle})
     }
 
+    /// Consumes the handle and waits for the worker thread to terminate.
+    ///
+    /// Does not initiate shutdown. The caller must arrange for the worker to
+    /// exit and must not join the current thread. An unhandled worker panic
+    /// is returned as the thread's panic payload if the join completes.
+    /// Successful joining synchronizes with the completed worker's operations.
     pub(crate) fn join(self)->thread::Result<()>{
         self.handle.join()
     }

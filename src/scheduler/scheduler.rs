@@ -2,23 +2,72 @@ use std::{collections::{HashMap, VecDeque, hash_map::Entry}, sync::{Arc, Condvar
 
 use crate::{scheduler::{active_task_registry::ActiveTaskRegistry, error::RegisterTaskError, lifecycle::SchedulerLifecycle}, task::{scheduling_state::ScheduleState, task::Task}};
 
+/// Shared scheduling data guarded by a single scheduler mutex.
+///
+/// In normal operation every ready entry refers to the same allocation
+/// recorded in the active registry. The registry also owns tasks that are
+/// waiting, being polled, or awaiting removal after completion.
+///
+/// Each task has at most one outstanding ready entry under the scheduling
+/// protocol. A `Queued` task can temporarily have no entry in the queue:
+/// a worker may have dequeued it, or an enqueue/requeue may be pending.
+///
+/// Lifecycle transitions and registry admission use the same mutex so
+/// shutdown cannot race past a successful registration.
 struct SchedulerState{
+    // FIFO order of insertion/dequeue, not a guarantee of poll or completion
+    // order across multiple workers.
     ready_queue:VecDeque<Arc<Task>>,
+    // Keeps accepted tasks alive even when they are absent from the queue.
     active_task_registry: ActiveTaskRegistry,
+    // Running -> ShuttingDown -> Stopped, or Running -> Stopped directly
+    // when no registered tasks remain. Stopped is terminal.
     lifecycle: SchedulerLifecycle
 }
 
+/// Coordinates task ownership, ready work and graceful worker shutdown.
+///
+/// # Lock ordering
+///
+/// When both locks are required, acquire the scheduler state mutex before
+/// the task's scheduling state mutex. Task code must release its locks
+/// before requesting scheduling or calling back into the scheduler.
+///
+/// The scheduler does not poll futures. Workers release the scheduler lock
+/// before polling, so arbitrary future code can wake tasks or submit work.
+///
+/// # Worker notification protocol
+///
+/// The condition variable is paired with the scheduler state mutex.
+/// Workers wait only while the queue is empty and the lifecycle is not
+/// `Stopped`. Queue publication wakes one waiter; terminal shutdown wakes
+/// all waiters. Workers recheck the predicate after each wake.
+///
+/// # Shutdown invariants
+///
+/// Admission closes at the transition out of `Running`. Registered tasks
+/// may still be scheduled during `ShuttingDown`; an empty queue alone does
+/// not imply that all registered tasks have completed. `Stopped` requires
+/// an empty registry (and, under the queue protocol, an empty ready queue).
+/// A never-completing or panicked task can prevent graceful shutdown.
 pub(crate) struct Scheduler{
     state: Mutex<SchedulerState>,
     task_available: Condvar
 }
 
 impl Scheduler {
+    /// Creates an empty scheduler accepting new registrations.
     pub(crate) fn new()->Self{
         let scheduler_state = SchedulerState{ready_queue:VecDeque::new(),active_task_registry:HashMap::new(),lifecycle: SchedulerLifecycle::Running};
         Scheduler { state: Mutex::new(scheduler_state),task_available: Condvar::new() }
     }
 
+    /// Registers a task without scheduling its first poll.
+    ///
+    /// The caller must supply a fresh task associated with this scheduler
+    /// and arrange initial scheduling after successful registration.
+    /// Lifecycle checking and insertion are serialized with shutdown.
+    /// An occupied ID is rejected without replacing the registered task.
     pub(crate) fn register_task(&self,task:Arc<Task>)->Result<(),RegisterTaskError>{
         let mut scheduler_state_mutex = self.state.lock().unwrap();
         let task_id= task.id();
@@ -37,6 +86,16 @@ impl Scheduler {
         }
     }
 
+    /// Records a wake for the registered task and enqueues it if necessary.
+    ///
+    /// Checks both the task ID and the `Arc` allocation identity before
+    /// modifying task state. Holding the scheduler lock across `notify`
+    /// and queue insertion coordinates concurrent scheduling requests.
+    ///
+    /// Returns `true` only if this call publishes a new queue entry.
+    /// A wake during polling can return `false` while still recording a
+    /// notification. Existing registered tasks remain schedulable during
+    /// graceful shutdown.
     pub(crate) fn schedule_task(&self,task:Arc<Task>)->bool{
         let mut state = self.state.lock().unwrap();
 
@@ -48,22 +107,36 @@ impl Scheduler {
         if !Arc::ptr_eq(registered_task, &task){
             return false
         }
+        // Lock order: scheduler state -> task scheduling state. The wake
+        // transition grants at most one initial enqueue obligation.
         let enqueue =task.notify();
         if !enqueue{
             return false
         }
         state.ready_queue.push_back(task);
         drop(state);
+        // Publish the queue entry before notifying; waiters inspect the
+        // same predicate under the scheduler mutex.
         self.task_available.notify_one();
         true
     }
 
     #[cfg(test)]
+    /// Nonblocking test helper that removes the oldest ready entry.
+    ///
+    /// Dequeuing does not itself claim the task's polling state.
     pub(crate) fn pop_task(&self)->Option<Arc<Task>>{
         let mut state = self.state.lock().unwrap();
         state.ready_queue.pop_front()
     }
 
+    /// Removes a completed task from the registry after a successful poll.
+    ///
+    /// Rejects missing tasks, mismatched allocations and tasks that are
+    /// not completed. The caller must have consumed the ready entry.
+    ///
+    /// During shutdown, removing the last registered task transitions the
+    /// scheduler to `Stopped` and wakes all waiting workers.
     pub(crate) fn remove_completed_task(&self,task:&Arc<Task>)->bool{
         let mut state = self.state.lock().unwrap();
 
@@ -77,6 +150,8 @@ impl Scheduler {
         if t.state()!=ScheduleState::Completed{
             return false
         };
+        // The executor retains a strong reference through `task`, and the
+        // completed future has already been dropped outside scheduler locks.
         state.active_task_registry.remove(&task.id());
 
         if state.lifecycle==SchedulerLifecycle::ShuttingDown && state.active_task_registry.is_empty(){
@@ -89,6 +164,15 @@ impl Scheduler {
 
     /// Reinserts a task after polling returns TaskPollResult::Requeue
     /// The caller must invoke this exactly once per Requeue result
+    ///
+    /// The polling worker has already transitioned the task to `Queued`.
+    /// Calling `notify` again would coalesce the wake without inserting it.
+    /// This method validates the registered allocation and queued state,
+    /// but does not deduplicate entries: repeated calls for the same
+    /// polling result violate the caller contract.
+    ///
+    /// Returns `true` if a replacement entry is published. A valid
+    /// requeue remains permitted while the scheduler is shutting down.
     pub(crate) fn requeue_task(&self,task:Arc<Task>)->bool{
         let mut state = self.state.lock().unwrap();
 
@@ -107,21 +191,43 @@ impl Scheduler {
 
         state.ready_queue.push_back(task);
         drop(state);
+        // Publish the queue entry before notifying; waiters inspect the
+        // same predicate under the scheduler mutex.
         self.task_available.notify_one();
         true
     }
 
+    /// Waits for ready work or terminal shutdown and dequeues one task.
+    ///
+    /// The condition variable releases the mutex while sleeping and
+    /// rechecks the predicate after notifications or spurious wakeups.
+    /// During `ShuttingDown`, an empty queue is not enough to exit:
+    /// registered futures may still wake or complete.
+    ///
+    /// Returns `None` only when the scheduler is `Stopped`. The caller
+    /// must poll outside the scheduler lock and handle the result.
     pub(crate) fn wait_for_task(&self)->Option<Arc<Task>>{
         let mutex = self.state.lock().unwrap();
         let mut mutex = self.task_available.wait_while(mutex,|x|{x.ready_queue.is_empty() && x.lifecycle!=SchedulerLifecycle::Stopped}).unwrap();
         if mutex.lifecycle==SchedulerLifecycle::Stopped{
             return None;
         }
+        // If the wait predicate is false and we are not stopped, the queue
+        // must be nonempty while this mutex guard remains held.
         let task = mutex.ready_queue.pop_front().unwrap();
         drop(mutex);
         Some(task)
     }
 
+    /// Closes admission and begins graceful shutdown.
+    ///
+    /// Returns `true` for the first transition from `Running`, and `false`
+    /// when shutdown has already begun or finished. An empty registry allows
+    /// immediate transition to `Stopped`; otherwise existing tasks drain in
+    /// `ShuttingDown` until the last completed task is removed.
+    ///
+    /// Wakes workers to recheck the lifecycle; does not join threads or
+    /// cancel futures.
     pub(crate) fn initiate_shutdown(&self)->bool{
         let mut mutex = self.state.lock().unwrap();
         let lifecycle = mutex.lifecycle;

@@ -5,8 +5,35 @@ use std::task::{Context, Poll};
 use crate::task::poll::TaskPollResult;
 use crate::{scheduler::scheduler::Scheduler, task::{id::Id, scheduling_state::ScheduleState}};
 
+/// Type-erased, pinned future owned by a spawned task.
+///
+/// The allocation remains pinned even when the owning pointer moves between
+/// the task's storage slot and the worker currently polling it.
 type BoxFuture = Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
 
+/// A scheduled unit of asynchronous work.
+///
+/// # Ownership and polling invariants
+///
+/// The scheduler owns registered tasks through `Arc`; the task's weak
+/// scheduler reference avoids a strong reference cycle. The ID is immutable.
+///
+/// The state mutex grants exclusive permission to poll. Only the transition
+/// from `Queued` to `BeingPolled` grants that permission. The future mutex
+/// protects the storage slot, not the execution of user code.
+///
+/// On the normal polling path, the slot is empty while the polling worker
+/// owns the pinned future. A pending future is restored before the state
+/// permits another poll; a completed future is dropped before publishing
+/// `Completed`. These updates are not a single atomic snapshot.
+///
+/// Neither task mutex is held while polling or dropping the local future.
+/// Wakers may therefore acquire the scheduler and task state locks during
+/// user code without recursively acquiring a lock held by the polling worker.
+///
+/// Panics from a future or its destructor are not isolated yet. Unwinding
+/// can leave an empty slot and a task in `BeingPolled` or `Notified`;
+/// the normal completion invariants do not hold on that failure path.
 pub(crate) struct Task{
     future: Mutex<Option<BoxFuture>>,
     id: Id,
@@ -16,6 +43,10 @@ pub(crate) struct Task{
 
 impl Task {
 
+    /// Pins a future and creates an unregistered task in `Waiting`.
+    ///
+    /// The caller supplies an ID unique within its scheduler and must
+    /// register the task before requesting its initial scheduling.
     pub(crate) fn new<F>(
         f:F,
         id: Id,
@@ -27,28 +58,48 @@ impl Task {
         Self { future:Mutex::new(Some(Box::pin(f))), id, state: Mutex::new(ScheduleState::Waiting), scheduler }
     }
 
+    /// Returns the immutable identifier used by the active task registry.
     pub(crate) fn id(&self)->Id{
         self.id
     }
 
+    /// Returns a snapshot of the scheduling state, not a polling claim.
+    ///
+    /// The state may change as soon as the mutex is released.
     pub(crate) fn state(&self)->ScheduleState{
         *self.state.lock().unwrap()
     }
 
+    /// Claims the task and polls its future once, using the supplied context.
+    ///
+    /// The executor must own a dequeued scheduling entry before calling this
+    /// in normal operation. A rejected claim leaves the future untouched.
+    /// `Requeue` transfers responsibility for one new queue entry to the
+    /// caller; `Completed` requires removal from the active registry.
+    ///
+    /// A wake received during polling is recorded as `Notified`, rather than
+    /// allowing another worker to poll the same future concurrently.
     pub(crate) fn poll_future(&self,cx:&mut Context<'_>)->TaskPollResult{
         let should_poll = self.begin_poll();
         if !should_poll{
             return TaskPollResult::Rejected
         }
+        // The state claim is exclusive. Move the pinned pointer out of the
+        // slot and release its mutex before invoking arbitrary future code.
         let taken = {
             let mut lock = self.future.lock().unwrap();
             lock.take()
         };
+        // An empty slot after a successful claim violates the normal
+        // scheduling protocol: the future must have been restored first.
         let mut future = taken.expect("A successfully claimed task contains a future");
         let mut_fut=future.as_mut();
 
         match mut_fut.poll(cx){
             Poll::Ready(_)=>{
+                // Run the destructor outside task/scheduler locks, before
+                // publishing completion. A wake here is harmless: Ready
+                // takes precedence over any recorded notification.
                 drop(future);
                 let _result =self.finish_poll(Poll::Ready(()));
                 return TaskPollResult::Completed
@@ -59,6 +110,8 @@ impl Task {
                     if lock.is_some(){
                         unreachable!("The lock should always be None")
                     }
+                    // Restore the future before finish_poll makes the task
+                    // eligible for a new claim on another worker.
                     lock.replace(future);
                 }
                 let result = self.finish_poll(Poll::Pending);
@@ -70,6 +123,14 @@ impl Task {
         }
     }
 
+    /// Records a wake and returns whether a new ready entry is required.
+    ///
+    /// `true` means this call performed `Waiting -> Queued`; the scheduler
+    /// must publish exactly one ready entry. `false` can mean a wake was
+    /// coalesced, recorded during polling, or ignored after completion.
+    ///
+    /// Production callers use this through the scheduler while holding its
+    /// state mutex so the initial enqueue is coordinated with queue access.
     pub(crate) fn notify(&self)->bool{
         let mut state = self.state.lock().unwrap();
         let (next_state,enqueue)=match *state{
@@ -83,6 +144,8 @@ impl Task {
         enqueue
     }
 
+    /// Atomically claims the right to poll by changing `Queued` to
+    /// `BeingPolled`. Other states cannot grant a second polling claim.
     fn begin_poll(&self)->bool{
         let mut state = self.state.lock().unwrap();
         let (next_state,should_poll)=match *state{
@@ -96,6 +159,18 @@ impl Task {
         should_poll
     }
 
+    /// Releases the polling claim and resolves any wake recorded during it.
+    ///
+    /// Called once by the successful poller, after restoring a pending future
+    /// or dropping a completed one. The state must be `BeingPolled` or
+    /// `Notified`.
+    ///
+    /// Pending without a notification returns to `Waiting`. Pending with a
+    /// notification transitions to `Queued` and returns `true` so the caller
+    /// can reinsert the task. Ready always transitions to `Completed`.
+    ///
+    /// Serializing this decision with `notify` prevents a wake racing with
+    /// the end of a poll from being lost.
     fn finish_poll(&self,result: Poll<()>)->bool{
         let mut state = self.state.lock().unwrap();
         let requeue =match (*state,result){
@@ -128,6 +203,11 @@ impl Task {
         requeue
     }
 
+    /// Requests scheduling through the owning scheduler, if it is still alive.
+    ///
+    /// Returns `true` only when a new queue entry is inserted, not for every
+    /// successfully recorded wake. No task lock may be held when entering
+    /// the scheduler, which acquires its own lock before task state.
     pub(crate) fn request_schedule(self: &Arc<Self>)->bool{
         let weak_scheduler=self.scheduler.upgrade();
         let scheduler = match weak_scheduler{

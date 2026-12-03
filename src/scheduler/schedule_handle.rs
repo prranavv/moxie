@@ -2,16 +2,31 @@ use std::sync::{Arc, Weak};
 
 use crate::task::task::Task;
 
+/// A non-owning scheduling capability for a particular task allocation.
+///
+/// Wakers may outlive the future or its scheduler. Keeping only a `Weak<Task>`
+/// prevents a stored waker from creating a strong reference cycle and does
+/// not prolong the lifetime of the task's future.
 pub(crate) struct ScheduleHandle{
     task: Weak<Task>
 }
 
 impl ScheduleHandle {
+    /// Captures the identity of the task without increasing its strong count.
     pub(crate) fn new(task:&Arc<Task>)->Self{
         let weak =  Arc::downgrade(task);
         Self { task: weak }
     }
 
+    /// Attempts to notify the task through its scheduler.
+    ///
+    /// Returns `true` only if a new ready entry was inserted. `false` includes
+    /// stale handles, destroyed schedulers, rejected tasks, coalesced wakes,
+    /// and wakes recorded while a poll is active.
+    ///
+    /// Upgrading the weak pointer temporarily keeps the task alive during
+    /// this request. Registration and allocation identity are validated by
+    /// the scheduler, not by the handle.
     pub(crate) fn schedule(&self)->bool{
         let opt_task =self.task.upgrade();
         let task = match opt_task{

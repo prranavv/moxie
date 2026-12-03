@@ -5,6 +5,63 @@ use std::{
     future::Future, pin::pin, sync::Arc, task::{Context, Poll, Waker},
 };
 
+/// A multithreaded asynchronous runtime for executing futures
+/// and managing asynchronous tasks.
+///
+/// `Runtime` manages a thread-safe scheduler, a pool of worker
+/// threads, and the resources required for task execution.
+///
+/// # Execution Model
+///
+/// Tasks submitted through [`Runtime::spawn`] are scheduled for
+/// execution on the runtime's worker threads.
+///
+/// Futures passed to [`Runtime::block_on`] are executed directly
+/// on the calling thread, independently of the worker pool.
+///
+/// The runtime also provides a cloneable [`RuntimeHandle`], which
+/// allows tasks to be submitted from other threads without
+/// transferring ownership of the runtime.
+///
+/// # Construction
+///
+/// A runtime can be constructed using:
+///
+/// - [`Runtime::new`] for direct construction.
+/// - [`Runtime::try_new`] for fallible construction.
+/// - [`crate::RuntimeBuilder`] for configurable construction.
+///
+/// # Lifecycle and Shutdown
+///
+/// Calling [`Runtime::shutdown`] initiates graceful shutdown,
+/// prevents new tasks from being registered, and waits for
+/// worker threads to terminate.
+///
+/// Dropping the runtime initiates shutdown without waiting
+/// for worker threads to terminate.
+///
+/// Graceful shutdown may wait indefinitely if registered tasks
+/// never complete.
+///
+/// # Examples
+///
+/// ```
+/// use moxie::Runtime;
+///
+/// let rt = Runtime::new(4);
+///
+/// rt.spawn(async {
+///     println!("Executing on a worker thread");
+/// }).unwrap();
+///
+/// let result = rt.block_on(async {
+///     42
+/// });
+///
+/// assert_eq!(result, 42);
+///
+/// rt.shutdown().unwrap();
+/// ```
 pub struct Runtime {
     scheduler: Arc<Scheduler>,
     worker_pool: Option<WorkerPool>,
@@ -12,10 +69,82 @@ pub struct Runtime {
 }
 
 impl Runtime {
+    /// Creates a new runtime with the specified number of worker threads.
+    ///
+    /// The worker threads are initialized during construction and are
+    /// immediately available to execute asynchronous tasks.
+    ///
+    /// For fallible runtime construction, use [`Runtime::try_new`].
+    /// For configurable runtime construction, use [`crate::RuntimeBuilder`].
+    ///
+    /// # Arguments
+    ///
+    /// * `worker_count` - The number of worker threads to create.
+    ///
+    /// # Panics
+    ///
+    /// Panics if:
+    ///
+    /// - `worker_count` is zero.
+    /// - The operating system fails to create a worker thread.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use moxie::Runtime;
+    ///
+    /// let rt = Runtime::new(4);
+    /// rt.shutdown().unwrap();
+    /// ```
     pub fn new(worker_count: usize) -> Self {
         Self::try_new(worker_count).unwrap_or_else(|e| panic!("Failed to create runtime: {}",e))
     }
 
+    /// Attempts to create a runtime with the specified number of worker threads.
+    ///
+    /// Unlike [`Runtime::new`], this constructor returns an error if
+    /// runtime construction fails rather than panicking on worker
+    /// creation failure or invalid worker count.
+    ///
+    /// If worker thread creation fails after some workers have already
+    /// been created, the runtime initiates scheduler shutdown and joins
+    /// the previously created workers before returning the error.
+    ///
+    /// # Arguments
+    ///
+    /// * `worker_count` - The number of worker threads to create.
+    ///
+    /// # Errors
+    ///
+    /// Returns:
+    ///
+    /// - [`RuntimeBuildError::InvalidWorkerCount`] if `worker_count` is zero.
+    /// - [`RuntimeBuildError::ThreadCreationFailed`] if the operating system
+    ///   fails to create a worker thread.
+    ///
+    /// # Examples
+    ///
+    /// Successful runtime construction:
+    ///
+    /// ```
+    /// use moxie::Runtime;
+    ///
+    /// let rt = Runtime::try_new(4).unwrap();
+    /// rt.shutdown().unwrap();
+    /// ```
+    ///
+    /// Handling an invalid worker count:
+    ///
+    /// ```
+    /// use moxie::{Runtime, RuntimeBuildError};
+    ///
+    /// let result = Runtime::try_new(0);
+    ///
+    /// assert!(matches!(
+    ///     result,
+    ///     Err(RuntimeBuildError::InvalidWorkerCount)
+    /// ));
+    /// ```
     pub fn try_new(worker_count: usize)->Result<Self,RuntimeBuildError>{
         Self::try_new_with_pool_factory(worker_count, WorkerPool::new)
     }
@@ -44,6 +173,67 @@ impl Runtime {
         )
     }
 
+    /// Initiates graceful shutdown of the runtime and waits for its
+    /// worker threads to terminate.
+    ///
+    /// Once shutdown is initiated, the scheduler stops accepting new
+    /// tasks. Previously registered tasks remain eligible for execution
+    /// and rescheduling until they complete.
+    ///
+    /// This method consumes the runtime, preventing further use of
+    /// the runtime instance.
+    ///
+    /// Existing runtime handles may outlive the runtime, but subsequent
+    /// attempts to spawn tasks through them will return an error.
+    ///
+    /// # Blocking Behaviour
+    ///
+    /// This method blocks the calling thread while waiting for all
+    /// worker threads to terminate.
+    ///
+    /// Dropping the runtime instead initiates shutdown without joining
+    /// the worker threads.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first encountered worker thread panic payload if
+    /// joining a worker thread fails and shutdown is able to complete.
+    ///
+    /// # Panics
+    ///
+    /// Panics if called from within an active Moxie runtime execution
+    /// on the same thread, including execution on a worker thread.
+    ///
+    /// # Limitations
+    ///
+    /// Shutdown may block indefinitely if a registered task never
+    /// completes.
+    ///
+    /// Task panic isolation is not currently supported. A panic in
+    /// a spawned task may leave the task registered with the scheduler
+    /// and prevent graceful shutdown from completing.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use moxie::Runtime;
+    /// use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+    ///
+    /// let rt = Runtime::new(4);
+    /// let counter = Arc::new(AtomicUsize::new(0));
+    ///
+    /// for _ in 0..10 {
+    ///     let counter = Arc::clone(&counter);
+    ///
+    ///     rt.spawn(async move {
+    ///         counter.fetch_add(1, Ordering::Relaxed);
+    ///     }).unwrap();
+    /// }
+    ///
+    /// rt.shutdown().unwrap();
+    ///
+    /// assert_eq!(counter.load(Ordering::Relaxed), 10);
+    /// ```
     pub fn shutdown(mut self) -> std::thread::Result<()> {
         if is_executing(){
             panic!("Cannot call shutdown from within an active runtime execution")
@@ -52,6 +242,82 @@ impl Runtime {
         worker_pool.shutdown()
     }
 
+    /// Executes a future on the calling thread until it completes.
+    ///
+    /// Unlike [`Runtime::spawn`], this method polls the supplied future
+    /// directly on the calling thread rather than submitting it to
+    /// the worker pool.
+    ///
+    /// If the future returns `Poll::Pending`, the calling thread waits
+    /// for a wake notification before polling the future again.
+    ///
+    /// The runtime's worker threads continue executing spawned tasks
+    /// independently while the calling thread is blocked.
+    ///
+    /// # Future Requirements
+    ///
+    /// The supplied future is not required to implement `Send` or
+    /// satisfy the `'static` lifetime bound. This allows the future
+    /// to borrow local data and use non-thread-safe types.
+    ///
+    /// # Returns
+    ///
+    /// Returns the output of the supplied future once it completes.
+    ///
+    /// # Runtime Context
+    ///
+    /// A runtime context is established for the duration of execution,
+    /// allowing [`crate::spawn`] to be called from within the future.
+    ///
+    /// The previous runtime context is restored when this method exits,
+    /// including during panic unwinding.
+    ///
+    /// # Panics
+    ///
+    /// Panics if called from within an active Moxie runtime execution
+    /// on the same thread, including execution on a worker thread.
+    ///
+    /// Any panic originating from the supplied future is propagated
+    /// to the caller.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use moxie::Runtime;
+    ///
+    /// let rt = Runtime::new(4);
+    ///
+    /// let result = rt.block_on(async {
+    ///     21 * 2
+    /// });
+    ///
+    /// assert_eq!(result, 42);
+    ///
+    /// rt.shutdown().unwrap();
+    /// ```
+    ///
+    /// Executing a non-Send future that borrows local data:
+    ///
+    /// ```
+    /// use moxie::Runtime;
+    /// use std::rc::Rc;
+    ///
+    /// let rt = Runtime::new(2);
+    /// let value = Rc::new(42);
+    ///
+    /// let result = rt.block_on(async {
+    ///     *value
+    /// });
+    ///
+    /// assert_eq!(result, 42);
+    ///
+    /// rt.shutdown().unwrap();
+    /// ```
+    ///
+    /// # Limitations
+    ///
+    /// This method may block indefinitely if the supplied future
+    /// never completes.
     pub fn block_on<F: Future>(&self, future: F) -> F::Output {
         let _execution_guard = enter_execution();
         if let None = _execution_guard  {
@@ -79,6 +345,51 @@ impl Runtime {
         }
     }
 
+    /// Spawns an asynchronous task onto the runtime.
+    ///
+    /// The submitted future is registered with the scheduler and queued
+    /// for execution by an available worker thread.
+    ///
+    /// This method returns after submitting the task without waiting
+    /// for the future to complete. The task may begin executing before
+    /// this method returns.
+    ///
+    /// # Requirements
+    ///
+    /// The submitted future must:
+    ///
+    /// - Implement `Send` so that it can be transferred between worker threads.
+    /// - Satisfy the `'static` lifetime bound so that it does not borrow
+    ///   data with a shorter lifetime.
+    /// - Have an output type of `()`.
+    ///
+    /// # Errors
+    ///
+    /// Returns:
+    ///
+    /// - [`SpawnError::IdExhausted`] if the runtime's task ID space is exhausted.
+    /// - [`SpawnError::RuntimeNotRunning`] if the scheduler is shutting down
+    ///   or has stopped.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use moxie::Runtime;
+    ///
+    /// let rt = Runtime::new(4);
+    ///
+    /// rt.spawn(async {
+    ///     println!("Hello from Moxie!");
+    /// }).unwrap();
+    ///
+    /// rt.shutdown().unwrap();
+    /// ```
+    ///
+    /// # Limitations
+    ///
+    /// This method does not currently return a task join handle.
+    /// Individual spawned tasks cannot be awaited or cancelled
+    /// through the runtime API.
     pub fn spawn<F>(&self, future: F) -> Result<(), SpawnError>
     where
         F: Future<Output = ()> + Send + 'static,
@@ -86,6 +397,41 @@ impl Runtime {
         spawn_task(&self.scheduler, &self.task_id_generator, future)
     }
 
+    /// Returns a cloneable handle to this runtime.
+    ///
+    /// A [`RuntimeHandle`] allows tasks to be submitted to the runtime
+    /// without transferring ownership of the runtime itself.
+    ///
+    /// The handle implements `Send` and `Sync`, allowing it to be
+    /// transferred and shared across multiple threads.
+    ///
+    /// # Ownership and Lifecycle
+    ///
+    /// A runtime handle does not keep the runtime or its worker
+    /// threads alive.
+    ///
+    /// Handles may outlive the runtime. However, attempts to spawn
+    /// tasks through a handle after shutdown has been initiated
+    /// will return an error.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use moxie::Runtime;
+    /// use std::thread;
+    ///
+    /// let rt = Runtime::new(4);
+    /// let handle = rt.handle();
+    ///
+    /// let thread = thread::spawn(move || {
+    ///     handle.spawn(async {
+    ///         println!("Task submitted from another thread");
+    ///     }).unwrap();
+    /// });
+    ///
+    /// thread.join().unwrap();
+    /// rt.shutdown().unwrap();
+    /// ```
     pub fn handle(&self) -> RuntimeHandle{
         RuntimeHandle::new(&self.scheduler, &self.task_id_generator)
     }

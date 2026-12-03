@@ -1,35 +1,90 @@
+//! Raw-waker callbacks for the calling-thread execution path.
+//!
+//! # Ownership invariant
+//!
+//! Each live raw-waker instance owns one strong reference to an
+//! `Arc<ThreadWaker>` allocation. Its data pointer is obtained from
+//! `Arc::into_raw` and erased to `*const ()`, without changing its address.
+//! Cloning acquires a new strong reference; consuming wake and drop release
+//! exactly one; borrowed wake does not change the reference count.
+//!
+//! All callbacks must support concurrent use because a `Waker` is `Send`
+//! and `Sync`. `Arc` manages the atomic reference counts, and `ThreadWaker`
+//! uses a thread-safe notification flag and thread handle.
+
 use std::{sync::Arc, task::{RawWaker, RawWakerVTable}};
 
 use crate::waker::waker::ThreadWaker;
 
+/// Vtable paired exclusively with raw pointers to `Arc<ThreadWaker>` data.
+///
+/// The pointer provenance, lifetime and ownership rules must be preserved
+/// by every callback and by every constructor that uses this vtable.
 pub(super) static VTABLE: RawWakerVTable= RawWakerVTable::new(clone_waker, wake_waker, wake_by_ref_waker, drop_waker);
 
+/// Creates a raw waker with an additional owned strong reference.
+///
+/// # Safety
+///
+/// `data` must originate from `Arc::into_raw` for a `ThreadWaker` allocated
+/// by `Arc::new`. The input waker's strong reference must remain live for
+/// the duration of this call.
 unsafe fn clone_waker(data: *const ())->RawWaker{
     let ptr = data.cast::<ThreadWaker>();
     
     unsafe {
+        // SAFETY: The input waker keeps the allocation alive. Incrementing
+        // the count reserves one independent reference for the returned waker.
         Arc::increment_strong_count(ptr);
     }
     RawWaker::new(data, &VTABLE)
 }
 
+/// Notifies the target thread and consumes the input waker's strong reference.
+///
+/// # Safety
+///
+/// `data` must point to a live `Arc<ThreadWaker>` allocation as described
+/// by the vtable invariant. The caller transfers exactly one owned strong
+/// reference to this callback and must not release it a second time.
 unsafe fn wake_waker(data: *const ()){
     let ptr =data.cast::<ThreadWaker>();
+    // SAFETY: The transferred strong reference keeps the correctly typed
+    // allocation alive throughout the shared borrow and notification.
     let tw = unsafe{&*ptr};
     tw.notify();
+    // SAFETY: The shared borrow is no longer used. Release the one strong
+    // reference transferred by consuming wake; the pointer is not used again.
     unsafe{ Arc::decrement_strong_count(ptr) };
 }
 
+/// Notifies the target thread without consuming the input waker.
+///
+/// # Safety
+///
+/// `data` must be a valid pointer under the vtable invariant. The input
+/// waker's owned strong reference must remain live throughout this call.
 unsafe fn wake_by_ref_waker(data: *const ()){
     let ptr = data.cast::<ThreadWaker>();
+    // SAFETY: The borrowed waker retains its strong reference during this
+    // call. ThreadWaker supports shared, concurrent notification.
     let tw=unsafe{&*ptr};
     tw.notify();
 }
 
+/// Releases the input waker's owned strong reference without notifying.
+///
+/// # Safety
+///
+/// `data` must be a valid pointer under the vtable invariant. Exactly one
+/// strong reference is transferred to this callback and must be released
+/// only once.
 unsafe fn drop_waker(data: *const ()){
     let ptr = data.cast::<ThreadWaker>();
 
     unsafe{
+        // SAFETY: Drop consumes the waker's one owned strong reference.
+        // The pointer is not dereferenced or otherwise used afterward.
         Arc::decrement_strong_count(ptr);
     }
 }
@@ -50,6 +105,8 @@ mod tests{
 
         let raw = RawWaker::new(data, &VTABLE);
         let waker = unsafe{
+            // SAFETY: Arc::into_raw supplies one owned reference, and VTABLE
+            // provides the matching thread-safe reference-counting callbacks.
             Waker::from_raw(raw)
         };
 

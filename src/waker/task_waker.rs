@@ -1,17 +1,35 @@
+//! Wake-driven rescheduling for tasks executed by worker threads.
+//!
+//! Unlike the calling-thread waker, this implementation requests scheduling
+//! through a weak task handle. It uses the standard library's safe `Wake`
+//! abstraction rather than implementing a raw-waker vtable.
+
 use std::{sync::Arc, task::{Wake, Waker}};
 
 use crate::{scheduler::schedule_handle::ScheduleHandle, task::task::Task};
 
+/// A scheduling notification handle for a spawned task.
+///
+/// `ScheduleHandle` holds a weak task reference, so a future retaining its
+/// own waker does not create a strong reference cycle. A stale waker does
+/// not keep the task alive and cannot resurrect a destroyed task.
 pub(crate) struct TaskWaker{
     schedule_handle: ScheduleHandle
 }
 
 impl TaskWaker {
+    /// Creates a scheduling handle without retaining strong task ownership.
     fn new(task:&Arc<Task>)->Self{
         let schedule_handle = ScheduleHandle::new(task);
         Self { schedule_handle }
     }
 
+    /// Constructs a thread-safe `Waker` suitable for polling this task.
+    ///
+    /// Clones of the returned waker share the same `TaskWaker` allocation;
+    /// they do not acquire additional strong references to the task itself.
+    /// Scheduling may temporarily upgrade the weak reference while a wake
+    /// request is being processed.
     pub(crate) fn create_waker(task:&Arc<Task>)->Waker{
         let task_waker = TaskWaker::new(task);
         let arc_task_waker = Arc::new(task_waker);
@@ -21,10 +39,19 @@ impl TaskWaker {
 }
 
 impl Wake for TaskWaker{
+    /// Requests scheduling, consuming this owned waker reference.
+    ///
+    /// The scheduler and task state machine determine whether to enqueue
+    /// immediately, record a wake during polling, or ignore a redundant
+    /// or stale request. A wake does not directly poll the future.
     fn wake(self: Arc<Self>) {
         self.schedule_handle.schedule();
     }
 
+    /// Requests the same scheduling operation without consuming the waker.
+    ///
+    /// Repeated notifications may coalesce; one wake does not necessarily
+    /// correspond to one new ready-queue entry.
     fn wake_by_ref(self: &Arc<Self>) {
         self.schedule_handle.schedule();
     }

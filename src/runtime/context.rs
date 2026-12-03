@@ -2,11 +2,24 @@ use std::{cell::{Cell, RefCell}, marker::PhantomData, rc::Rc};
 
 use crate::runtime::handle::RuntimeHandle;
 
+// Runtime association and active execution are separate thread-local states.
+// CURRENT_RUNTIME selects the target for global spawn; IS_EXECUTING prevents
+// nested execution even if a different runtime handle would be selected.
 thread_local! {
+    // The handle may outlive its runtime; a context alone does not establish
+    // that the scheduler is still alive or accepting work.
     static CURRENT_RUNTIME: RefCell<Option<RuntimeHandle>> = const { RefCell::new(None) };
+    // At most one execution guard can be active on each thread.
     static IS_EXECUTING: Cell<bool> = const { Cell::new(false) };
 }
 
+/// Restores the previous thread-local runtime handle when dropped.
+///
+/// Nested contexts are supported only with LIFO restoration. This guard
+/// must remain alive for its intended scope and must not be forgotten.
+/// `PhantomData<Rc<()>>` makes it neither Send nor Sync without allocating
+/// an Rc, so it cannot be transferred to another thread for restoration.
+///
 /// Guards must be dropped in reverse order of creation
 #[must_use = "The runtime context is restored when the guard is dropped"]
 pub(crate) struct RuntimeContextGuard{
@@ -14,6 +27,11 @@ pub(crate) struct RuntimeContextGuard{
     _not_send: PhantomData<Rc<()>>
 }
 
+/// Owns the active-execution flag on the current thread until dropped.
+///
+/// Unlike runtime contexts, active execution cannot be nested. Only a
+/// successful `enter_execution` may construct this guard. Forgetting it
+/// leaves the thread marked as executing. The marker makes it !Send and !Sync.
 #[must_use]
 pub(crate) struct ExecutionGuard {
     _not_send: PhantomData<Rc<()>>,
@@ -21,10 +39,17 @@ pub(crate) struct ExecutionGuard {
 
 impl Drop for ExecutionGuard{
     fn drop(&mut self) {
+        // This guard is the sole successful owner of the active flag.
+        // A failed nested entry must never create another guard.
         IS_EXECUTING.with(|x|x.set(false));
     }
 }
 
+/// Marks this thread as executing Moxie, or rejects a nested entry.
+///
+/// A failed entry leaves the existing execution flag set. The successful
+/// guard clears the flag on normal scope exit or ordinary panic unwinding.
+/// This is a per-thread restriction, not a global runtime lock.
 pub(crate) fn enter_execution() -> Option<ExecutionGuard>{
     let previous = IS_EXECUTING.with(|x|x.replace(true));
     if previous{
@@ -33,19 +58,31 @@ pub(crate) fn enter_execution() -> Option<ExecutionGuard>{
     Some(ExecutionGuard{_not_send: PhantomData})
 }
 
+/// Clones the current thread's runtime handle, if any.
+/// The RefCell borrow ends before the caller uses the returned handle, so
+/// scheduler operations do not execute under a TLS borrow.
 pub(crate) fn current_handle()->Option<RuntimeHandle>{
     CURRENT_RUNTIME.with(|x| x.borrow().clone())
 }
 
+/// Swaps the current context and transfers the previous handle to the caller.
+/// No TLS borrow is kept after the replacement.
 fn replace_current(handle: Option<RuntimeHandle>)->Option<RuntimeHandle>{
     CURRENT_RUNTIME.with(|x| x.replace(handle))
 }
 
+/// Installs a runtime handle on the current thread and returns a restoration guard.
+///
+/// This changes the spawning context only; it does not mark execution as
+/// active. The caller must drop nested guards in reverse creation order.
+/// In worker and block_on scopes, retain the execution guard separately.
 pub(crate) fn enter(handle: RuntimeHandle)->RuntimeContextGuard{
     let previous=replace_current(Some(handle));
     RuntimeContextGuard { previous, _not_send: PhantomData }
 }
 
+/// Reports whether this thread is inside an active Moxie execution scope.
+/// Independent of the presence or identity of the current runtime handle.
 pub(crate) fn is_executing()->bool{
     IS_EXECUTING.with(|x|x.get())
 }
@@ -54,6 +91,7 @@ impl Drop for RuntimeContextGuard{
     fn drop(&mut self) {
         let previous = self.previous.take();
         let x=replace_current(previous);
+        // Drop the displaced handle after the RefCell borrow has ended.
         drop(x);
     }
 }
