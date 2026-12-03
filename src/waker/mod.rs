@@ -1,3 +1,3 @@
-pub mod waker;
-pub mod rawwaker;
-pub mod task_waker;
+pub(crate) mod waker;
+pub(crate) mod rawwaker;
+pub(crate) mod task_waker;
