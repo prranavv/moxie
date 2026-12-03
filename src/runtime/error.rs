@@ -47,6 +47,7 @@ impl Error for SpawnError {}
 
 #[cfg(test)]
 mod tests{
+    use std::error::Error;
     use crate::{RuntimeBuildError, SpawnError};
 
     #[test]
@@ -73,5 +74,34 @@ mod tests{
 
         assert_error::<RuntimeBuildError>();
         assert_error::<SpawnError>();
+    }
+
+     #[test]
+    fn test_thread_creation_error_display(){
+        let io_error = std::io::Error::new(
+            std::io::ErrorKind::Other,
+            "Simulated thread creation failure",
+        );
+        let e = RuntimeBuildError::ThreadCreationFailed(io_error).to_string();
+        assert_eq!(e,"Error while creating a thread: Simulated thread creation failure")
+    }
+
+    #[test]
+    fn test_runtime_build_error_source(){
+        let e = RuntimeBuildError::InvalidWorkerCount.source();
+        assert!(e.is_none());
+
+        let io_error = std::io::Error::new(
+            std::io::ErrorKind::Other,
+            "Simulated thread creation failure",
+        );
+        let e = RuntimeBuildError::ThreadCreationFailed(io_error);
+        let source = e.source().unwrap();
+        let error=source.downcast_ref::<std::io::Error>().unwrap();
+        
+        assert_eq!(error.kind(), std::io::ErrorKind::Other);
+        let error=error.to_string();
+        
+        assert_eq!(error,"Simulated thread creation failure")
     }
 }
