@@ -1,5 +1,5 @@
-pub mod scheduler;
-pub mod schedule_handle;
-pub mod active_task_registry;
-pub mod error;
-pub mod lifecycle;
+pub(crate) mod scheduler;
+pub(crate) mod schedule_handle;
+pub(crate) mod active_task_registry;
+pub(crate) mod error;
+pub(crate) mod lifecycle;
