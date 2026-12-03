@@ -20,7 +20,7 @@ impl ThreadWaker{
         RawWaker::new(raw_data_pointer, &VTABLE)
     }
 
-    pub(crate) fn notify(&self){
+    pub(super) fn notify(&self){
         self.notified.swap(true, Ordering::Release);
         self.thread.unpark();
     }

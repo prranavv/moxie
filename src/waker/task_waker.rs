@@ -7,7 +7,7 @@ pub(crate) struct TaskWaker{
 }
 
 impl TaskWaker {
-    pub(crate) fn new(task:&Arc<Task>)->Self{
+    fn new(task:&Arc<Task>)->Self{
         let schedule_handle = ScheduleHandle::new(task);
         Self { schedule_handle }
     }
