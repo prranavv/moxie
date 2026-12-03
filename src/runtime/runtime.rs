@@ -10,7 +10,7 @@ use std::{
 
 pub struct Runtime {
     scheduler: Arc<Scheduler>,
-    worker_pool: WorkerPool,
+    worker_pool: Option<WorkerPool>,
     task_id_generator: Arc<TaskIdGenerator>,
 }
 
@@ -22,13 +22,14 @@ impl Runtime {
         let worker_pool = WorkerPool::new(scheduler.clone(), worker_count,runtime_handle);
         Self {
             scheduler,
-            worker_pool,
+            worker_pool:Some(worker_pool),
             task_id_generator,
         }
     }
 
-    pub fn shutdown(self) -> std::thread::Result<()> {
-        self.worker_pool.shutdown()
+    pub fn shutdown(mut self) -> std::thread::Result<()> {
+        let worker_pool= self.worker_pool.take().expect("Runtime invariant violated: missing worker pool");
+        worker_pool.shutdown()
     }
 
     pub fn block_on<F: Future>(&self, future: F) -> F::Output {
@@ -787,7 +788,7 @@ mod tests {
 
         fn poll(
             self: Pin<&mut Self>,
-            cx: &mut Context<'_>,
+            _cx: &mut Context<'_>,
         ) -> Poll<Self::Output> {
             Poll::Ready(())
         }
