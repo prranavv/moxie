@@ -72,8 +72,8 @@ impl Runtime {
 
 #[cfg(test)]
 mod tests {
-    use crate::{runtime::{builder::RuntimeBuilder, context::enter, error::SpawnError, runtime::Runtime}, spawn, task::id::Id};
-    use std::{future::poll_fn, sync::{Arc, Barrier, atomic::{AtomicUsize, Ordering}, mpsc}, task::Poll, thread, time::Duration};
+    use crate::{runtime::{builder::RuntimeBuilder, context::{current_handle, enter}, error::SpawnError, handle::RuntimeHandle, runtime::Runtime}, spawn, task::id::Id};
+    use std::{cell::{Cell, RefCell}, future::poll_fn, panic::{AssertUnwindSafe, catch_unwind}, pin::{Pin, pin}, rc::Rc, sync::{Arc, Barrier, Mutex, atomic::{AtomicUsize, Ordering}, mpsc::{self, channel}}, task::{Context, Poll, Waker}, thread, time::Duration};
 
     #[test]
     fn test_runtime_ownership() {
@@ -552,5 +552,268 @@ mod tests {
         let r = rx.recv_timeout(Duration::from_secs(4)).unwrap();
         assert_eq!(r,42);
         t.join().unwrap();
+    }
+
+    struct SharedResult<T>{
+        result: Option<T>,
+        waker: Option<Waker>,
+    }
+
+    struct ResultFuture<T>{
+        shared_result: Arc<Mutex<SharedResult<T>>>
+    }
+
+    impl<T> ResultFuture<T> {
+        fn new() -> Self {
+            let shared_result = SharedResult{result:None,waker: None};
+            Self { shared_result: Arc::new(Mutex::new(shared_result)) }
+        }
+    }
+
+    impl<T> Future for ResultFuture<T> {
+        type Output = T;
+        
+        fn poll(
+            self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+        ) -> Poll<Self::Output> {
+            let mut lock=self.shared_result.lock().unwrap();
+            if let Some(result)=lock.result.take(){
+                lock.waker.take();
+                drop(lock);
+                return Poll::Ready(result)
+            }
+            lock.waker=Some(cx.waker().clone());
+            drop(lock);
+            Poll::Pending
+        }
+    }
+
+    fn publish_result<T>(
+        shared_result: &Mutex<SharedResult<T>>,
+        result: T,
+    ) {
+        let mut state = shared_result.lock().unwrap();
+        state.result=Some(result);
+        let waker = state.waker.take();
+        drop(state);
+        if let Some(waker)=waker{
+            waker.wake();
+        }
+    }
+
+    #[test]
+    fn test_block_on_awaits_worker_result(){
+        let (tx,rx) = channel();
+        let external = thread::spawn(move ||{
+            let rt = Runtime::new(4);
+            let val=rt.block_on(async{
+                let r: ResultFuture<u64>= ResultFuture::new();
+                let state = r.shared_result.clone();
+                spawn(async move{
+                    publish_result(&state, 42);
+                }).unwrap();
+
+                let v=r.await;
+                v
+            });
+            rt.shutdown().unwrap();
+            tx.send(val).unwrap();
+        });
+
+        let v =rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(v,42);
+
+        external.join().unwrap();
+    }
+
+    #[test]
+    fn test_result_published_before_first_poll(){
+        let r: ResultFuture<u64>= ResultFuture::new();
+        let state = r.shared_result.clone();
+        publish_result(&state, 42);
+
+        assert_eq!(state.lock().unwrap().result,Some(42));
+
+        let future = pin!(r);
+        let waker = Waker::noop();
+
+        let mut context = Context::from_waker(waker);
+
+        let result=future.poll(&mut context);
+        assert_eq!(Poll::Ready(42),result);
+
+        assert!(state.lock().unwrap().result.is_none());
+        assert!(state.lock().unwrap().waker.is_none());
+    }
+
+    #[test]
+    fn test_worker_wakes_pending_root_future(){
+        let (tx,rx) = channel();
+        let external = thread::spawn(move ||{
+            let rt = Runtime::new(4);
+            let val=rt.block_on(async{
+                let r: ResultFuture<u64>= ResultFuture::new();
+                let barrier =  Arc::new(Barrier::new(2));
+                let clone_barrier=barrier.clone();
+                let state = r.shared_result.clone();
+                spawn(async move{
+                    clone_barrier.wait();
+                    publish_result(&state, 42);
+                }).unwrap();
+
+                let clone_barrier=barrier.clone();
+                let mut future = pin!(r);
+                let mut first_poll = true;
+                let x=poll_fn(move |cx|{
+                    let result =future.as_mut().poll(cx);
+                    if first_poll{
+                        assert_eq!(result,Poll::Pending);
+                        first_poll=false;
+                        clone_barrier.wait();
+                    }
+                    result    
+                }).await;
+                x
+            });
+            rt.shutdown().unwrap();
+            tx.send(val).unwrap();
+        });
+
+        let v =rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(v,42);
+
+        external.join().unwrap();
+    }
+
+    #[test]
+    fn test_block_on_executes_on_calling_thread(){
+        let rt = Runtime::new(4);
+        let thread_id = thread::current().id();
+
+        let t2=rt.block_on(async{
+            thread::current().id()
+        });
+
+        assert_eq!(t2,thread_id);
+
+        rt.shutdown().unwrap()
+    }
+
+    #[test]
+    fn test_block_on_accepts_non_send_future(){
+        let rt = Runtime::new(4);
+
+        let val = Rc::new(RefCell::new(10_u64));
+        let clone_val=val.clone();
+
+        let value=rt.block_on(async move{
+            let mut x=clone_val.borrow_mut();
+            *x+=32;
+            *x
+        });
+
+        assert_eq!(value,*val.borrow());
+
+        rt.shutdown().unwrap()
+    }
+
+    #[test]
+    fn test_block_on_accepts_non_static_future(){
+        let rt = Runtime::new(4);
+        let mut var =10_u64;
+        let x = rt.block_on(async{
+            var+=32;
+            var
+        });
+
+        assert_eq!(x,var);
+        assert_eq!(x,42);
+
+        rt.shutdown().unwrap();
+    }
+
+    #[test]
+    fn test_block_on_restores_context_after_panic(){
+        let rt_a = Runtime::new(4);
+        let rt_b = Runtime::new(4);
+
+        let _guard = enter(rt_a.handle());
+        let result = catch_unwind(AssertUnwindSafe(||{
+            rt_b.block_on(async {
+                assert!(current_handle().unwrap().same_runtime(&rt_b.handle()));
+                panic!("Intentional root future panic");
+            });
+        }));
+        assert!(result.is_err());
+        assert!(current_handle().unwrap().same_runtime(&rt_a.handle()));
+
+        drop(_guard);
+        assert!(current_handle().is_none());
+
+        rt_a.shutdown().unwrap();
+        rt_b.shutdown().unwrap();
+    }
+
+    #[test]
+    fn test_block_on_can_execute_after_panic(){
+        let rt = Runtime::new(4);
+        let result = catch_unwind(AssertUnwindSafe(||{
+            rt.block_on(async {
+                assert!(current_handle().unwrap().same_runtime(&rt.handle()));
+                panic!("Intentional root future panic");
+            });
+        }));
+        assert!(result.is_err());
+        assert!(current_handle().is_none());
+
+        let val=rt.block_on(async {
+            assert!(current_handle().unwrap().same_runtime(&rt.handle()));
+            42
+        });
+        assert_eq!(val,42);
+        assert!(current_handle().is_none());
+
+        rt.shutdown().unwrap();
+    }
+
+    struct DropCheckFuture {
+        expected_handle: RuntimeHandle,
+        dropped_with_context: Rc<Cell<bool>>,
+    }
+
+    impl Future for DropCheckFuture {
+        type Output = ();
+
+        fn poll(
+            self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+        ) -> Poll<Self::Output> {
+            Poll::Ready(())
+        }
+    }
+
+    impl Drop for DropCheckFuture {
+        fn drop(&mut self) {
+            let matches = current_handle()
+                .is_some_and(|handle| {
+                    handle.same_runtime(&self.expected_handle)
+                });
+
+            self.dropped_with_context.set(matches);
+        }
+    }
+
+    #[test]
+    fn test_block_on_drops_future_with_runtime_context(){
+        let rt = Runtime::new(4);
+        let x = Rc::new(Cell::new(false));
+        let drop_future = DropCheckFuture{expected_handle: rt.handle(), dropped_with_context: x.clone()};
+
+        let _result=rt.block_on(drop_future);
+        assert!(x.get());
+        assert!(current_handle().is_none());
+
+        rt.shutdown().unwrap();
     }
 }
