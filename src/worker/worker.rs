@@ -25,8 +25,7 @@ impl Worker {
 #[cfg(test)]
 mod tests{
     use std::{future::{self, poll_fn}, sync::{Arc, Mutex, mpsc}, task::{Poll, Waker}, thread, time::{Duration, Instant}};
-
-use crate::{runtime::{handle::RuntimeHandle, task_id::TaskIdGenerator}, scheduler::scheduler::Scheduler, task::{id::Id, task::Task}, task_waker::TaskWaker, worker::worker::Worker};
+    use crate::{runtime::{handle::RuntimeHandle, task_id::TaskIdGenerator}, scheduler::scheduler::Scheduler, task::{id::Id, task::Task}, waker::task_waker::TaskWaker, worker::worker::Worker};
 
 
     #[test]

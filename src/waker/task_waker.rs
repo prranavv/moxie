@@ -33,8 +33,7 @@ impl Wake for TaskWaker{
 #[cfg(test)]
 mod tests{
     use std::{future::poll_fn, sync::{Arc, Mutex}, task::{Context, Poll, Waker}};
-
-use crate::{scheduler::scheduler::Scheduler, task::{id::Id, poll::TaskPollResult, scheduling_state::ScheduleState, task::Task}, task_waker::TaskWaker};
+    use crate::{scheduler::scheduler::Scheduler, task::{id::Id, poll::TaskPollResult, scheduling_state::ScheduleState, task::Task}, waker::task_waker::TaskWaker};
 
 
     async fn foo(){}

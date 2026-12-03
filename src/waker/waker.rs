@@ -1,6 +1,6 @@
 use std::{sync::{Arc, atomic::{AtomicBool, Ordering}}, task::RawWaker, thread::{self, Thread}};
 
-use crate::rawwaker::VTABLE;
+use crate::waker::rawwaker::VTABLE;
 
 pub(crate) struct ThreadWaker{
     thread: Thread,

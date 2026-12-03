@@ -1,4 +1,4 @@
-use moxie::runtime::runtime::Runtime;
+use moxie::Runtime;
 
 fn main(){
     Runtime::new(4).block_on(foo());

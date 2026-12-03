@@ -85,8 +85,8 @@ impl Drop for Runtime{
 
 #[cfg(test)]
 mod tests {
-    use crate::{runtime::{builder::RuntimeBuilder, context::{current_handle, enter}, error::SpawnError, handle::RuntimeHandle, runtime::Runtime}, spawn, task::id::Id};
-    use std::{cell::{Cell, RefCell}, future::poll_fn, panic::{AssertUnwindSafe, catch_unwind}, pin::{Pin, pin}, rc::Rc, sync::{Arc, Barrier, Mutex, atomic::{AtomicUsize, Ordering}, mpsc::{self, channel}}, task::{Context, Poll, Waker}, thread, time::Duration};
+    use crate::{runtime::{builder::RuntimeBuilder, context::{current_handle, enter, is_executing}, error::SpawnError, handle::RuntimeHandle, runtime::Runtime}, spawn, task::id::Id};
+    use std::{cell::{Cell, RefCell}, future::poll_fn, panic::{AssertUnwindSafe, catch_unwind}, pin::{Pin, pin}, rc::Rc, sync::{Arc, Barrier, Mutex, atomic::{AtomicUsize, Ordering}, mpsc::{self, channel}}, task::{Context, Poll, Waker}, thread, time::{Duration, Instant}};
 
     #[test]
     fn test_runtime_ownership() {
@@ -842,5 +842,196 @@ mod tests {
         assert_eq!(result,Err(SpawnError::RuntimeNotRunning));
 
         drop(scheduler);
+    }
+
+    #[test]
+    fn test_runtime_drop_releases_scheduler(){
+        let rt = Runtime::new(4);
+
+        let weak_scheduler = Arc::downgrade(&rt.scheduler);
+        drop(rt);
+
+        let start = Instant::now();
+
+        while weak_scheduler.strong_count()>0{
+            assert!(start.elapsed()<Duration::from_secs(5));
+            thread::yield_now();
+        }
+
+        assert!(weak_scheduler.strong_count()==0);
+        assert!(weak_scheduler.upgrade().is_none())
+    }
+
+    #[test]
+    fn test_runtime_drop_drains_registered_tasks(){
+        let (tx2,rx2) = channel();
+        let counter = Arc::new(AtomicUsize::new(0));
+        let counter_clone =counter.clone();
+        let external= thread::spawn(move ||{
+            let rt = Runtime::new(1);
+            let (tx,rx) = channel();
+            rt.spawn(async move{
+                rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            }).unwrap();
+
+            for _ in 0..10{
+                let value=tx2.clone();
+                let clone =counter.clone();
+                rt.spawn(async move{
+                    clone.fetch_add(1, Ordering::Relaxed);
+                    value.send(()).unwrap();
+                }).unwrap();
+            }
+            drop(rt);
+
+            tx.send(()).unwrap();
+        });
+        for _ in 0..10{
+            rx2.recv_timeout(Duration::from_secs(5)).unwrap();
+        }
+
+        assert_eq!(counter_clone.load(Ordering::Relaxed),10);
+
+        external.join().unwrap()
+    }
+
+    #[test]
+    fn test_runtime_drop_does_not_wait_for_active_tasks(){
+        let rt = Runtime::new(1);
+
+        let (tx,rx) = channel();
+        let (tx2,rx2) = channel::<()>();
+        let (completed_tx, completed_rx) = channel::<()>();
+
+        rt.spawn(async move{
+            tx.send(()).unwrap();
+            rx2.recv().unwrap();
+            completed_tx.send(()).unwrap();
+        }).unwrap();
+
+        rx.recv_timeout(Duration::from_secs(5)).unwrap();
+
+        let (tx3,rx3) = channel::<()>();
+        let external=thread::spawn(move ||{
+            drop(rt);
+            tx3.send(()).unwrap();
+        });
+
+        rx3.recv_timeout(Duration::from_secs(5)).unwrap();
+        tx2.send(()).unwrap();
+
+        completed_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        external.join().unwrap();
+    }
+
+    #[test]
+    fn test_runtime_can_be_dropped_inside_own_worker(){
+        let rt = Runtime::new(1);
+        let handle = rt.handle();
+        let weak_scheduler = Arc::downgrade(&rt.scheduler);
+
+        let (completed_tx, completed_rx) = channel::<()>();
+        handle.spawn(async move{
+            drop(rt);
+            completed_tx.send(()).unwrap()
+        }).unwrap();
+
+        completed_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+
+        let start = Instant::now();
+
+        while weak_scheduler.strong_count()>0{
+            assert!(start.elapsed()<Duration::from_secs(5));
+            thread::yield_now();
+        }
+
+        assert!(weak_scheduler.strong_count()==0);
+        assert!(weak_scheduler.upgrade().is_none())
+    }
+
+    #[test]
+    fn test_shutdown_rejected_inside_own_worker(){
+        let rt = Runtime::new(1);
+        let handle = rt.handle();
+        let weak_scheduler = Arc::downgrade(&rt.scheduler);
+
+        let (completed_tx, completed_rx) = channel();
+        handle.spawn(async move{
+            let result = catch_unwind(AssertUnwindSafe(move||{
+                rt.shutdown().unwrap();
+            }));
+            completed_tx.send(result).unwrap()
+        }).unwrap();
+        let result = completed_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(result.is_err());
+
+        let error= result.unwrap_err();
+
+        assert_eq!(
+            error.downcast_ref::<&str>().copied(),
+            Some("Cannot call shutdown from within an active runtime execution")
+        );
+
+        let start = Instant::now();
+        while weak_scheduler.strong_count()>0{
+            assert!(start.elapsed()<Duration::from_secs(5));
+            thread::yield_now();
+        }
+
+        assert!(weak_scheduler.strong_count()==0);
+        assert!(weak_scheduler.upgrade().is_none())
+    }
+
+    #[test]
+    fn test_shutdown_rejected_inside_root_future(){
+        let rt_a = Runtime::new(4);
+        let rt_b = Runtime::new(4);
+    
+        let weak_scheduler = Arc::downgrade(&rt_b.scheduler);
+        let val=rt_a.block_on(async{
+            let result = catch_unwind(AssertUnwindSafe(move||{
+                rt_b.shutdown().unwrap();
+            }));
+            assert!(result.is_err());
+
+            let error= result.unwrap_err();
+
+            assert_eq!(
+                error.downcast_ref::<&str>().copied(),
+                Some("Cannot call shutdown from within an active runtime execution")
+            );
+
+            assert!(current_handle().unwrap().same_runtime(&rt_a.handle()));
+            42
+        });
+        assert_eq!(val,42);
+        assert!(current_handle().is_none());
+
+        let start = Instant::now();
+        while weak_scheduler.strong_count()>0{
+            assert!(start.elapsed()<Duration::from_secs(5));
+            thread::yield_now();
+        }
+
+        rt_a.shutdown().unwrap();
+    }
+
+    #[test]
+    fn test_shutdown_with_existing_runtime_context(){
+        let rt = Runtime::new(4);
+        let handle = rt.handle();
+        let weak_scheduler = Arc::downgrade(&rt.scheduler);
+        let _guard = enter(handle.clone());
+
+        assert!(current_handle().unwrap().same_runtime(&rt.handle()));
+        assert!(!is_executing());
+        
+        rt.shutdown().unwrap();
+
+        assert!(current_handle().unwrap().same_runtime(&handle));
+        
+        assert!(weak_scheduler.upgrade().is_none());
+        drop(_guard);
+        assert!(current_handle().is_none());
     }
 }

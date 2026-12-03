@@ -50,7 +50,7 @@ impl WorkerPool {
 #[cfg(test)]
 mod tests{
     use std::{collections::HashSet, future::{poll_fn}, sync::{Arc, Barrier, atomic::{AtomicUsize, Ordering}, mpsc}, task::Poll, thread::{self, ThreadId}, time::{Duration, Instant}}; 
-    use crate::{runtime::{handle::RuntimeHandle, task_id::TaskIdGenerator}, scheduler::{error::RegisterTaskError, scheduler::Scheduler}, task::{id::Id, scheduling_state::ScheduleState, task::Task}, task_waker::TaskWaker, worker::worker_pool::WorkerPool};
+    use crate::{runtime::{handle::RuntimeHandle, task_id::TaskIdGenerator}, scheduler::{error::RegisterTaskError, scheduler::Scheduler}, task::{id::Id, scheduling_state::ScheduleState, task::Task}, waker::task_waker::TaskWaker, worker::worker_pool::WorkerPool};
 
     #[test]
     fn test_worker_pool_scheduler_ownership(){

@@ -143,7 +143,7 @@ impl Scheduler {
 #[cfg(test)]
 mod tests{
     use std::{future::{self, poll_fn}, sync::{Arc, Barrier, Mutex, Weak, mpsc::{self}}, task::{Context, Poll, Wake, Waker}, thread, time::Duration, vec};
-    use crate::{scheduler::{error::RegisterTaskError, lifecycle::SchedulerLifecycle, scheduler::Scheduler}, task::{id::Id, poll::{TaskPollResult}, scheduling_state::ScheduleState::{self, Queued}, task::Task}, task_waker::TaskWaker};
+    use crate::{scheduler::{error::RegisterTaskError, lifecycle::SchedulerLifecycle, scheduler::Scheduler}, task::{id::Id, poll::{TaskPollResult}, scheduling_state::ScheduleState::{self, Queued}, task::Task}, waker::task_waker::TaskWaker};
 
     async fn foo(){}
 

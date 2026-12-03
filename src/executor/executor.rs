@@ -1,6 +1,6 @@
 use std::{sync::Arc, task::Context};
 
-use crate::{scheduler::scheduler::Scheduler, task::{poll::TaskPollResult, task::Task}, task_waker::TaskWaker};
+use crate::{scheduler::scheduler::Scheduler, task::{poll::TaskPollResult, task::Task}, waker::task_waker::TaskWaker, };
 
 pub(crate) struct Executor{
     scheduler: Arc<Scheduler>
@@ -62,7 +62,7 @@ impl Executor {
 #[cfg(test)]
 mod tests{
     use std::{future::{self, poll_fn}, sync::{Arc, Barrier, Mutex, mpsc}, task::{Poll, Waker}, thread, time::{Duration, Instant}};
-    use crate::{executor::executor::Executor, scheduler::scheduler::Scheduler, task::{id::Id, poll::TaskPollResult, scheduling_state::ScheduleState, task::Task}, task_waker::TaskWaker};
+    use crate::{executor::executor::Executor, scheduler::scheduler::Scheduler, task::{id::Id, poll::TaskPollResult, scheduling_state::ScheduleState, task::Task}, waker::task_waker::TaskWaker};
     
     #[test]
     fn test_executor_creation(){
