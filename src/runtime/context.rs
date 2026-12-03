@@ -46,6 +46,10 @@ pub(crate) fn enter(handle: RuntimeHandle)->RuntimeContextGuard{
     RuntimeContextGuard { previous, _not_send: PhantomData }
 }
 
+pub(crate) fn is_executing()->bool{
+    IS_EXECUTING.with(|x|x.get())
+}
+
 impl Drop for RuntimeContextGuard{
     fn drop(&mut self) {
         let previous = self.previous.take();

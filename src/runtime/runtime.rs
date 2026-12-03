@@ -1,5 +1,5 @@
 use crate::{
-    runtime::{context::{enter, enter_execution}, error::SpawnError, handle::RuntimeHandle, spawn::spawn_task, task_id::TaskIdGenerator}, scheduler::scheduler::Scheduler, waker::waker::ThreadWaker, worker::worker_pool::WorkerPool,
+    runtime::{context::{enter, enter_execution, is_executing}, error::SpawnError, handle::RuntimeHandle, spawn::spawn_task, task_id::TaskIdGenerator}, scheduler::scheduler::Scheduler, waker::waker::ThreadWaker, worker::worker_pool::WorkerPool,
 };
 use std::{
     future::Future,
@@ -28,6 +28,9 @@ impl Runtime {
     }
 
     pub fn shutdown(mut self) -> std::thread::Result<()> {
+        if is_executing(){
+            panic!("Cannot call shutdown from within an active runtime execution")
+        }
         let worker_pool= self.worker_pool.take().expect("Runtime invariant violated: missing worker pool");
         worker_pool.shutdown()
     }
@@ -68,6 +71,15 @@ impl Runtime {
 
     pub fn handle(&self) -> RuntimeHandle{
         RuntimeHandle::new(&self.scheduler, &self.task_id_generator)
+    }
+}
+
+impl Drop for Runtime{
+    fn drop(&mut self) {
+        let worker_pool=self.worker_pool.take();
+        if let Some(worker_pool)=worker_pool{
+            worker_pool.initiate_shutdown();
+        }
     }
 }
 
