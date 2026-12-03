@@ -20,17 +20,26 @@ impl WorkerPool {
     }
 
     pub(crate) fn shutdown(self)->std::thread::Result<()>{
-        let wp = self;
-        wp.scheduler.initiate_shutdown();
+        self.initiate_shutdown();
+        self.join_workers()
+    }
+
+    pub(crate) fn initiate_shutdown(&self){
+        self.scheduler.initiate_shutdown();
+    }
+
+    pub(crate) fn join_workers(self)->std::thread::Result<()>{
         let mut first_error = None;
-        for w in wp.workers{
+
+        for w in self.workers{
             let x =w.join();
             if let Err(x)=x{
                 if first_error.is_none(){
                     first_error=Some(x);
                 }
             }
-        };
+        }
+        
         match first_error {
             Some(error) => Err(error),
             None => Ok(()),
