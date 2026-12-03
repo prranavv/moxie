@@ -7,7 +7,7 @@ use crate::{scheduler::scheduler::Scheduler, task::{id::Id, scheduling_state::Sc
 
 type BoxFuture = Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
 
-pub struct Task{
+pub(crate) struct Task{
     future: Mutex<Option<BoxFuture>>,
     id: Id,
     state: Mutex<ScheduleState>,
