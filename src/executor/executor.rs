@@ -11,7 +11,7 @@ impl Executor {
         Self { scheduler }
     }
 
-    pub(crate) fn poll_task(&self,task: &Arc<Task>)->TaskPollResult{
+    fn poll_task(&self,task: &Arc<Task>)->TaskPollResult{
         let waker = TaskWaker::create_waker(task);
         let mut cx = Context::from_waker(&waker);
         task.poll_future(&mut cx)
@@ -37,7 +37,7 @@ impl Executor {
     }
 
     #[cfg(test)]
-    pub(crate) fn run_once(&self)->bool{
+    fn run_once(&self)->bool{
         let opt_task = self.scheduler.pop_task();
         let task = match opt_task{
             Some(t)=>t,
@@ -49,7 +49,7 @@ impl Executor {
     }
 
     #[cfg(test)]
-    pub(crate) fn run_until_idle(&self){
+    fn run_until_idle(&self){
         while self.run_once(){}
     }
 

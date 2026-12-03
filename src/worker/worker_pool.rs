@@ -28,7 +28,7 @@ impl WorkerPool {
         self.scheduler.initiate_shutdown();
     }
 
-    pub(crate) fn join_workers(self)->std::thread::Result<()>{
+    fn join_workers(self)->std::thread::Result<()>{
         let mut first_error = None;
 
         for w in self.workers{
