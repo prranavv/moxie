@@ -7,7 +7,7 @@ error[E0004]: non-exhaustive patterns: `_` not covered
 note: `RuntimeBuildError` defined here
  --> src/runtime/error.rs
   |
-  | pub enum RuntimeBuildError{
+  | pub enum RuntimeBuildError {
   | ^^^^^^^^^^^^^^^^^^^^^^^^^^
   = note: the matched value is of type `RuntimeBuildError`
   = note: `RuntimeBuildError` is marked as non-exhaustive, so a wildcard `_` is necessary to match exhaustively
