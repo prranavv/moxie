@@ -1,0 +1,13 @@
+error[E0373]: async block may outlive the current function, but it borrows `string`, which is owned by the current function
+ --> tests/ui/spawn_non_static.rs:6:14
+  |
+6 |     rt.spawn(async{
+  |              ^^^^^ may outlive borrowed value `string`
+7 |         println!("{}",string)
+  |                       ------ `string` is borrowed here
+  |
+  = note: async blocks are not executed immediately and must either take a reference or ownership of outside variables they use
+help: to force the async block to take ownership of `string` (and any other referenced variables), use the `move` keyword
+  |
+6 |     rt.spawn(async move{
+  |                    ++++

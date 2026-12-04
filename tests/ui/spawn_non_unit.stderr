@@ -1,0 +1,20 @@
+error[E0271]: expected `{async block@spawn_non_unit.rs:5:14}` to be a future that resolves to `()`, but it resolves to `{integer}`
+ --> tests/ui/spawn_non_unit.rs:5:14
+  |
+5 |       rt.spawn(async{
+  |  ________-----_^
+  | |        |
+  | |        required by a bound introduced by this call
+6 | |         42
+7 | |     });
+  | |_____^ expected `()`, found integer
+  |
+note: required by a bound in `Runtime::spawn`
+ --> src/runtime/runtime.rs
+  |
+  | impl Runtime {
+...
+  |     pub fn spawn<F>(&self, future: F) -> Result<(), SpawnError>
+  |     where
+  |         F: Future<Output = ()> + Send + 'static,
+  |                   ^^^^^^^^^^^ required by this bound in `Runtime::spawn`
