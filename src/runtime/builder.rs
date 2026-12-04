@@ -58,7 +58,7 @@ impl RuntimeBuilder {
         let worker_count = available_parallelism()
                                 .map(|count|count.get())
                                 .unwrap_or(1);
-        Self { worker_count: worker_count.into() }
+        Self { worker_count }
     }
 
     /// Sets the number of worker threads to create.
@@ -111,6 +111,12 @@ impl RuntimeBuilder {
     /// ```
     pub fn build(self)->Result<Runtime,RuntimeBuildError>{
         Runtime::try_new(self.worker_count)
+    }
+}
+
+impl Default for RuntimeBuilder {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

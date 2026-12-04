@@ -73,7 +73,7 @@ fn test_public_spawn_self_waking_future(){
             return std::task::Poll::Pending
         }
         clone_shared.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        return std::task::Poll::Ready(())
+        std::task::Poll::Ready(())
     });
     rt.spawn(future).unwrap();
 

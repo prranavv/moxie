@@ -112,8 +112,7 @@ mod tests{
 
      #[test]
     fn test_thread_creation_error_display(){
-        let io_error = std::io::Error::new(
-            std::io::ErrorKind::Other,
+        let io_error = std::io::Error::other(
             "Simulated thread creation failure",
         );
         let e = RuntimeBuildError::ThreadCreationFailed(io_error).to_string();
@@ -125,8 +124,7 @@ mod tests{
         let e = RuntimeBuildError::InvalidWorkerCount.source();
         assert!(e.is_none());
 
-        let io_error = std::io::Error::new(
-            std::io::ErrorKind::Other,
+        let io_error = std::io::Error::other(
             "Simulated thread creation failure",
         );
         let e = RuntimeBuildError::ThreadCreationFailed(io_error);

@@ -33,8 +33,7 @@ impl TaskWaker {
     pub(crate) fn create_waker(task:&Arc<Task>)->Waker{
         let task_waker = TaskWaker::new(task);
         let arc_task_waker = Arc::new(task_waker);
-        let waker = Waker::from(arc_task_waker);
-        waker
+        Waker::from(arc_task_waker)
     }
 }
 
@@ -69,8 +68,8 @@ mod tests{
         let x =foo();
         let id = Id(task_id);
         let weak_scheduler=Arc::downgrade(scheduler);
-        let task =Task::new(x, id, weak_scheduler);
-        task
+        
+        Task::new(x, id, weak_scheduler)
     }
 
     #[test]

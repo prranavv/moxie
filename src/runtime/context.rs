@@ -279,42 +279,42 @@ mod tests{
     #[test]
     fn test_execution_guard_lifecycle(){
         let _execution_guard=enter_execution().unwrap();
-        assert_eq!(IS_EXECUTING.get(),true);
+        assert!(IS_EXECUTING.get());
 
         let try_again = enter_execution().is_none();
         assert!(try_again);
 
-        assert_eq!(IS_EXECUTING.get(),true);
+        assert!(IS_EXECUTING.get());
 
         let try_again = enter_execution().is_none();
         assert!(try_again);
         
         drop(_execution_guard);
-        assert_eq!(IS_EXECUTING.get(),false);
+        assert!(!IS_EXECUTING.get());
 
         let _execution_guard=enter_execution().unwrap();
-        assert_eq!(IS_EXECUTING.get(),true);
+        assert!(IS_EXECUTING.get());
 
         drop(_execution_guard);
-        assert_eq!(IS_EXECUTING.get(),false);
+        assert!(!IS_EXECUTING.get());
     }
 
     #[test]
     fn test_execution_guard_restoration_on_panic(){
-        assert_eq!(IS_EXECUTING.get(),false);
+        assert!(!IS_EXECUTING.get());
         let result=catch_unwind(||{
             let _execution_guard=enter_execution().unwrap();
             panic!()
         });
 
         assert!(result.is_err());
-        assert_eq!(IS_EXECUTING.get(),false);
+        assert!(!IS_EXECUTING.get());
 
         let _execution_guard=enter_execution().unwrap();
-        assert_eq!(IS_EXECUTING.get(),true);
+        assert!(IS_EXECUTING.get());
 
         drop(_execution_guard);
-        assert_eq!(IS_EXECUTING.get(),false);
+        assert!(!IS_EXECUTING.get());
     }
 
     #[test]

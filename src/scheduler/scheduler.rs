@@ -258,8 +258,8 @@ mod tests{
         let x =foo();
         let id = Id(task_id);
         let weak_scheduler=Arc::downgrade(scheduler);
-        let task =Task::new(x, id, weak_scheduler);
-        task
+        
+        Task::new(x, id, weak_scheduler)
     }
 
     #[test]
@@ -420,10 +420,10 @@ mod tests{
         assert_eq!(arc_task2.state(),ScheduleState::Waiting);
 
         let registerd_task = state.active_task_registry.get(&Id(1)).unwrap();
-        if let Ok(_) = r1 {
+        if r1.is_ok() {
             assert!(Arc::ptr_eq(registerd_task, &arc_task1));
         }
-        if let Ok(_)=r2{
+        if r2.is_ok(){
             assert!(Arc::ptr_eq(registerd_task, &arc_task2));
         }
     }    
@@ -867,7 +867,7 @@ mod tests{
         for task in tasks2{
             let id =task.id();
             let registered_task = state.active_task_registry.get(&id).unwrap();
-            assert_eq!(state.ready_queue.iter().filter(|&x|Arc::ptr_eq(&x, &task)).count(),1);
+            assert_eq!(state.ready_queue.iter().filter(|&x|Arc::ptr_eq(x, &task)).count(),1);
             assert!(Arc::ptr_eq(&task, registered_task));
             assert_eq!(task.state(),ScheduleState::Queued);
         }
@@ -986,7 +986,7 @@ mod tests{
         assert_eq!(state.active_task_registry.len(),1);
     
         let registered = state.active_task_registry.get(&task.id()).unwrap();
-        assert!(Arc::ptr_eq(&registered, &arc_task1));
+        assert!(Arc::ptr_eq(registered, &arc_task1));
     }
 
     #[test]
@@ -1261,7 +1261,7 @@ mod tests{
         
         for task in tasks{
             let iter = results.iter().flatten();
-            let x = iter.filter(|&x|Arc::ptr_eq(&x, task)).count();
+            let x = iter.filter(|&x|Arc::ptr_eq(x, task)).count();
             assert_eq!(x,1);
         }
     }
@@ -1367,7 +1367,7 @@ mod tests{
         for task in tasks{
             let iter = results2.iter().flatten().chain(results3.iter());
             assert_eq!(iter.clone().count(),4);
-            let x = iter.filter(|&x|Arc::ptr_eq(&x, task)).count();
+            let x = iter.filter(|&x|Arc::ptr_eq(x, task)).count();
             assert_eq!(x,1);
         }
     }
@@ -2148,7 +2148,7 @@ mod tests{
         let clone_scheduler2 = scheduler.clone();
         let h2=thread::spawn(move ||{
             barrier.wait();
-            clone_scheduler2.remove_completed_task(&&ct2)
+            clone_scheduler2.remove_completed_task(&ct2)
         });
 
         assert!(h1.join().unwrap());
@@ -3521,7 +3521,7 @@ mod tests{
         assert_eq!(mutex.ready_queue.len(), 1);
 
         let x = mutex.ready_queue.front().unwrap();
-        assert!(Arc::ptr_eq(&x, &arc_task1));
+        assert!(Arc::ptr_eq(x, &arc_task1));
         assert_eq!(mutex.lifecycle,SchedulerLifecycle::ShuttingDown);
     }
 
@@ -3569,7 +3569,7 @@ mod tests{
         assert_eq!(mutex.ready_queue.len(), 1);
         
         let x = mutex.ready_queue.front().unwrap();
-        assert!(Arc::ptr_eq(&x, &arc_task1));
+        assert!(Arc::ptr_eq(x, &arc_task1));
     }
 
     #[test]
@@ -3876,8 +3876,8 @@ mod tests{
             let c= barrier.clone();
             let h=thread::spawn(move ||{
                 c.wait();
-                let x=cloned_scheduler.initiate_shutdown();
-                x
+                
+                cloned_scheduler.initiate_shutdown()
             });
             handles.push(h);
         }

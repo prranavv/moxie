@@ -167,7 +167,7 @@ impl Runtime {
         let task_id_generator = Arc::new(TaskIdGenerator::new());
         let runtime_handle = RuntimeHandle::new(&scheduler, &task_id_generator);
         let worker_pool = pool_factory(scheduler.clone(), worker_count, runtime_handle)
-                .map_err(|e|RuntimeBuildError::ThreadCreationFailed(e))?;
+                .map_err(RuntimeBuildError::ThreadCreationFailed)?;
         Ok(
             Self { scheduler, worker_pool: Some(worker_pool), task_id_generator }
         )
@@ -320,7 +320,7 @@ impl Runtime {
     /// never completes.
     pub fn block_on<F: Future>(&self, future: F) -> F::Output {
         let _execution_guard = enter_execution();
-        if let None = _execution_guard  {
+        if _execution_guard.is_none()  {
             panic!("Cannot call block_on from within an active runtime execution")
         }
         let handle = self.handle();
@@ -990,8 +990,8 @@ mod tests {
                     publish_result(&state, 42);
                 }).unwrap();
 
-                let v=r.await;
-                v
+                
+                r.await
             });
             rt.shutdown().unwrap();
             tx.send(val).unwrap();
@@ -1041,7 +1041,8 @@ mod tests {
                 let clone_barrier=barrier.clone();
                 let mut future = pin!(r);
                 let mut first_poll = true;
-                let x=poll_fn(move |cx|{
+                
+                poll_fn(move |cx|{
                     let result =future.as_mut().poll(cx);
                     if first_poll{
                         assert_eq!(result,Poll::Pending);
@@ -1049,8 +1050,7 @@ mod tests {
                         clone_barrier.wait();
                     }
                     result    
-                }).await;
-                x
+                }).await
             });
             rt.shutdown().unwrap();
             tx.send(val).unwrap();
@@ -1186,7 +1186,7 @@ mod tests {
         let x = Rc::new(Cell::new(false));
         let drop_future = DropCheckFuture{expected_handle: rt.handle(), dropped_with_context: x.clone()};
 
-        let _result=rt.block_on(drop_future);
+        rt.block_on(drop_future);
         assert!(x.get());
         assert!(current_handle().is_none());
 

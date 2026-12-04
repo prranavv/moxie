@@ -188,7 +188,7 @@ mod tests{
         
         let w = Worker::spawn(scheduler.clone(),runtime_handle).unwrap();
 
-        let _rec = poll_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        poll_rx.recv_timeout(Duration::from_secs(5)).unwrap();
         assert!(scheduler.initiate_shutdown());
 
         assert!(!w.handle.is_finished());

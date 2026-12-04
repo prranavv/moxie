@@ -48,8 +48,8 @@ mod tests{
         let x =foo();
         let id = Id(task_id);
         let weak_scheduler=Arc::downgrade(scheduler);
-        let task =Task::new(x, id, weak_scheduler);
-        task
+        
+        Task::new(x, id, weak_scheduler)
     }
 
     #[test]

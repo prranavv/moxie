@@ -215,7 +215,7 @@ mod tests{
         let future1= poll_fn(move|_cx|{
             let thread_id=thread::current().id();
             fut1_tx.send(thread_id).unwrap();
-            let _r = ret1_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            ret1_rx.recv_timeout(Duration::from_secs(5)).unwrap();
             Poll::Ready(())
         });
 
@@ -225,7 +225,7 @@ mod tests{
         let future2= poll_fn(move|_cx|{
             let thread_id=thread::current().id();
             fut2_tx.send(thread_id).unwrap();
-            let _r = ret2_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            ret2_rx.recv_timeout(Duration::from_secs(5)).unwrap();
             Poll::Ready(())
         });
 
@@ -235,7 +235,7 @@ mod tests{
         let future3= poll_fn(move|_cx|{
             let thread_id=thread::current().id();
             fut3_tx.send(thread_id).unwrap();
-            let _r = ret3_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            ret3_rx.recv_timeout(Duration::from_secs(5)).unwrap();
             Poll::Ready(())
         });
 
@@ -245,7 +245,7 @@ mod tests{
         let future4= poll_fn(move|_cx|{
             let thread_id=thread::current().id();
             fut4_tx.send(thread_id).unwrap();
-            let _r = ret4_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            ret4_rx.recv_timeout(Duration::from_secs(5)).unwrap();
             Poll::Ready(())
         });
 
@@ -359,7 +359,7 @@ mod tests{
             release_rx.recv_timeout(Duration::from_secs(5)).unwrap();
             ca.fetch_sub(1, Ordering::SeqCst);
             ca.load(Ordering::SeqCst);
-            return Poll::Pending
+            Poll::Pending
         });
 
         let weak = Arc::downgrade(&scheduler);
@@ -450,7 +450,7 @@ mod tests{
             }
             ca.fetch_sub(1, Ordering::SeqCst);
             ca.load(Ordering::SeqCst);
-            return Poll::Pending
+            Poll::Pending
         });
         let weak = Arc::downgrade(&scheduler);
 
@@ -645,7 +645,7 @@ mod tests{
                 return Poll::Ready(())
             }
             poll_tx.send(waker).unwrap();
-            return Poll::Pending
+            Poll::Pending
         });
 
         let ct2 = total_polls2.clone();
@@ -657,7 +657,7 @@ mod tests{
                 return Poll::Ready(())
             }
             poll_tx2.send(waker).unwrap();
-            return Poll::Pending
+            Poll::Pending
         });
 
         let weak = Arc::downgrade(&scheduler);
@@ -794,7 +794,7 @@ mod tests{
             }
             poll_tx_2.send(waker).unwrap();
             release_rx_2.recv_timeout(Duration::from_secs(5)).unwrap();
-            return Poll::Pending
+            Poll::Pending
         });
 
         let weak = Arc::downgrade(&scheduler);
@@ -867,7 +867,7 @@ mod tests{
 
         drop(arc_task2);
 
-        let _shutdown_signal = completion_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        completion_rx.recv_timeout(Duration::from_secs(5)).unwrap();
         handle.join().unwrap();
 
         assert_eq!(total_polls1.load(Ordering::SeqCst), 1);
@@ -935,7 +935,7 @@ mod tests{
         let r=handle1.join().unwrap();
 
         drop(arc_task1);
-        let _shutdown_signal = completion_rx.recv_timeout(Duration::from_secs(6)).unwrap();
+        completion_rx.recv_timeout(Duration::from_secs(6)).unwrap();
         handle2.join().unwrap();
 
         match r {
@@ -1342,8 +1342,7 @@ mod tests{
         let mut counter =0;
         let worker_pool=WorkerPool::new_with_spawner(scheduler.clone(), 4, runtime_handle, |_s,_r|{
             counter+=1;
-            return Err(io::Error::new(
-                io::ErrorKind::Other,
+            Err(io::Error::other(
                 "Custom Error"
             ))
         });
@@ -1374,8 +1373,7 @@ mod tests{
         let worker_pool=WorkerPool::new_with_spawner(scheduler.clone(), 4, runtime_handle, |s,r|{
             counter+=1;
             if counter==3{
-               return Err(io::Error::new(
-                    io::ErrorKind::Other,
+               return Err(io::Error::other(
                     "Custom Error"
                 )) 
             };

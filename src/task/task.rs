@@ -102,7 +102,7 @@ impl Task {
                 // takes precedence over any recorded notification.
                 drop(future);
                 let _result =self.finish_poll(Poll::Ready(()));
-                return TaskPollResult::Completed
+                TaskPollResult::Completed
             },
             Poll::Pending=>{
                 {
@@ -116,8 +116,8 @@ impl Task {
                 }
                 let result = self.finish_poll(Poll::Pending);
                 match result{
-                    true=>return TaskPollResult::Requeue,
-                    false=>return TaskPollResult::Waiting
+                    true=>TaskPollResult::Requeue,
+                    false=>TaskPollResult::Waiting
                 }
             }
         }
@@ -173,7 +173,7 @@ impl Task {
     /// the end of a poll from being lost.
     fn finish_poll(&self,result: Poll<()>)->bool{
         let mut state = self.state.lock().unwrap();
-        let requeue =match (*state,result){
+        match (*state,result){
             (ScheduleState::BeingPolled,Poll::Ready(_))=>{
                 *state = ScheduleState::Completed;
                 false
@@ -199,8 +199,7 @@ impl Task {
             (ScheduleState::Completed,_)=>{
                 unreachable!("Invalid transition state")
             },
-        };
-        requeue
+        }
     }
 
     /// Requests scheduling through the owning scheduler, if it is still alive.
@@ -372,7 +371,7 @@ mod tests{
         assert_eq!(result,TaskPollResult::Rejected);
 
         let future =task.future.lock().unwrap().is_none();
-        assert_eq!(future,false);
+        assert!(!future);
 
         assert_eq!(*task.state.lock().unwrap(),ScheduleState::Waiting)
     }
@@ -392,7 +391,7 @@ mod tests{
         assert_eq!(result,TaskPollResult::Completed);
 
         let future =task.future.lock().unwrap().is_none();
-        assert_eq!(future,true);
+        assert!(future);
 
         assert_eq!(*task.state.lock().unwrap(),ScheduleState::Completed)
     }
@@ -416,7 +415,7 @@ mod tests{
         assert_eq!(result,TaskPollResult::Waiting);
 
         let future =task.future.lock().unwrap().is_some();
-        assert_eq!(future,true);
+        assert!(future);
 
         assert_eq!(*task.state.lock().unwrap(),ScheduleState::Waiting)
     }
@@ -440,7 +439,7 @@ mod tests{
         assert_eq!(result,TaskPollResult::Waiting);
 
         let future =task.future.lock().unwrap().is_some();
-        assert_eq!(future,true);
+        assert!(future);
 
         assert_eq!(*task.state.lock().unwrap(),ScheduleState::Waiting);
 
@@ -453,7 +452,7 @@ mod tests{
         assert_eq!(result,TaskPollResult::Waiting);
 
         let future =task.future.lock().unwrap().is_some();
-        assert_eq!(future,true);
+        assert!(future);
 
         assert_eq!(*task.state.lock().unwrap(),ScheduleState::Waiting);
 
@@ -463,7 +462,7 @@ mod tests{
         assert_eq!(result,TaskPollResult::Completed);
 
         let future =task.future.lock().unwrap().is_some();
-        assert_eq!(future,false);
+        assert!(!future);
 
         assert_eq!(*task.state.lock().unwrap(),ScheduleState::Completed);
 
@@ -473,7 +472,7 @@ mod tests{
         assert_eq!(result,TaskPollResult::Rejected);
 
         let future =task.future.lock().unwrap().is_some();
-        assert_eq!(future,false);
+        assert!(!future);
     }
 
 
@@ -579,8 +578,8 @@ mod tests{
             let clone_arc_barrier = arc_barrier.clone();
             let handler = thread::spawn(move ||{
                 clone_arc_barrier.wait();
-                let result=clone_task.notify();
-                result
+                
+                clone_task.notify()
             });
             handles.push(handler);
         }
@@ -593,7 +592,7 @@ mod tests{
 
         assert_eq!(*arc_task.state.lock().unwrap(),ScheduleState::Queued);
     
-        let number_of_times_true=results.iter().filter(|&&x|x==true).count();
+        let number_of_times_true=results.iter().filter(|&&x|x).count();
         assert_eq!(number_of_times_true,1);
     }
 
@@ -659,8 +658,8 @@ mod tests{
             let clone_arc_barrier = arc_barrier.clone();
             let handler = thread::spawn(move ||{
                 clone_arc_barrier.wait();
-                let result=clone_task.begin_poll();
-                result
+                
+                clone_task.begin_poll()
             });
             handles.push(handler);
         }
@@ -673,7 +672,7 @@ mod tests{
 
         assert_eq!(*arc_task.state.lock().unwrap(),ScheduleState::BeingPolled);
     
-        let number_of_times_true=results.iter().filter(|&&x|x==true).count();
+        let number_of_times_true=results.iter().filter(|&&x|x).count();
         assert_eq!(number_of_times_true,1);
     }
 
@@ -914,7 +913,7 @@ mod tests{
 
         let r1= handle1.join().unwrap();
         let r2=handle2.join().unwrap();
-        let results= vec![r1,r2];
+        let results= [r1,r2];
         let c = results.iter().filter(|&&x|x).count();
 
         assert_eq!(c,1);
@@ -948,7 +947,7 @@ mod tests{
 
         let r1= handle1.join().unwrap();
         let r2=handle2.join().unwrap();
-        let results= vec![r1,r2];
+        let results= [r1,r2];
         let c = results.iter().filter(|&&x|x).count();
 
         assert_eq!(c,0);

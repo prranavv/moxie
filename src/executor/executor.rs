@@ -1057,8 +1057,8 @@ mod tests{
         let (tx,rx) = mpsc::channel::<()>();
 
         let handle=thread::spawn(move ||{
-            let x=executor.run();
-            tx.send(x).unwrap();
+            executor.run();
+            tx.send(()).unwrap();
         });
         poll_rx.recv_timeout(Duration::from_secs(1)).unwrap();
         let r = rx.recv_timeout(Duration::from_secs(1));
@@ -1072,7 +1072,7 @@ mod tests{
 
         w.wake();
 
-        let _r = rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        rx.recv_timeout(Duration::from_secs(1)).unwrap();
         handle.join().unwrap();
 
         assert!(weak_task1.upgrade().is_none());
@@ -1091,8 +1091,8 @@ mod tests{
         let cb = barrier.clone();
         let handle=thread::spawn(move ||{
             cb.wait();
-            let x=executor.run();
-            tx.send(x).unwrap();
+            executor.run();
+            tx.send(()).unwrap();
         });
 
         barrier.wait();
@@ -1134,8 +1134,8 @@ mod tests{
         let cb = barrier.clone();
         let handle=thread::spawn(move ||{
             cb.wait();
-            let x=executor.run();
-            tx.send(x).unwrap();
+            executor.run();
+            tx.send(()).unwrap();
         });
         barrier.wait();
 
