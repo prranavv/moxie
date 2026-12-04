@@ -1,6 +1,9 @@
 use std::sync::{Arc, Weak};
 
-use crate::{runtime::{error::SpawnError, spawn::spawn_task, task_id::TaskIdGenerator}, scheduler::scheduler::Scheduler};
+use crate::{
+    runtime::{error::SpawnError, spawn::spawn_task, task_id::TaskIdGenerator},
+    scheduler::scheduler::Scheduler,
+};
 
 /// A cloneable handle for submitting tasks to a runtime.
 ///
@@ -29,14 +32,20 @@ use crate::{runtime::{error::SpawnError, spawn::spawn_task, task_id::TaskIdGener
 /// ));
 /// ```
 #[derive(Clone)]
-pub struct RuntimeHandle{
+pub struct RuntimeHandle {
     scheduler: Weak<Scheduler>,
-    task_id_generator: Arc<TaskIdGenerator>
+    task_id_generator: Arc<TaskIdGenerator>,
 }
 
-impl RuntimeHandle{
-    pub(crate) fn new(scheduler: &Arc<Scheduler>,task_id_generator: &Arc<TaskIdGenerator>)->Self{
-        Self { scheduler: Arc::downgrade(scheduler), task_id_generator: Arc::clone(task_id_generator) }
+impl RuntimeHandle {
+    pub(crate) fn new(
+        scheduler: &Arc<Scheduler>,
+        task_id_generator: &Arc<TaskIdGenerator>,
+    ) -> Self {
+        Self {
+            scheduler: Arc::downgrade(scheduler),
+            task_id_generator: Arc::clone(task_id_generator),
+        }
     }
 
     /// Submits a future for execution by the associated runtime's worker pool.
@@ -91,13 +100,15 @@ impl RuntimeHandle{
         F: Future<Output = ()> + Send + 'static,
     {
         let weak_scheduler = &self.scheduler;
-        let scheduler = weak_scheduler.upgrade().ok_or(SpawnError::RuntimeNotRunning)?;
+        let scheduler = weak_scheduler
+            .upgrade()
+            .ok_or(SpawnError::RuntimeNotRunning)?;
 
         spawn_task(&scheduler, &self.task_id_generator, future)
     }
 
     #[cfg(test)]
-    pub(crate) fn same_runtime(&self, other: &Self) -> bool{
+    pub(crate) fn same_runtime(&self, other: &Self) -> bool {
         Weak::ptr_eq(&self.scheduler, &other.scheduler)
     }
 }

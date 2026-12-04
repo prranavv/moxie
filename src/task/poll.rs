@@ -2,8 +2,8 @@
 ///
 /// Queue insertion and registry removal are scheduler operations, not
 /// performed by the task's polling method itself.
-#[derive(Debug,PartialEq)]
-pub(crate) enum TaskPollResult{
+#[derive(Debug, PartialEq)]
+pub(crate) enum TaskPollResult {
     /// No polling claim was obtained; a dequeued task yielding this result
     /// in the normal executor path indicates a scheduling invariant violation.
     Rejected,
@@ -16,5 +16,5 @@ pub(crate) enum TaskPollResult{
     Waiting,
     /// The future returned Pending after a wake during polling. The caller
     /// owns the obligation to publish exactly one replacement ready entry.
-    Requeue
+    Requeue,
 }

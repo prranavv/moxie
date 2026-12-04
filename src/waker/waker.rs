@@ -4,7 +4,14 @@
 //! from the thread's park token. Notifications can coalesce; they are not
 //! a count of how many times a future must be polled.
 
-use std::{sync::{Arc, atomic::{AtomicBool, Ordering}}, task::RawWaker, thread::{self, Thread}};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    task::RawWaker,
+    thread::{self, Thread},
+};
 
 use crate::waker::rawwaker::VTABLE;
 
@@ -12,16 +19,19 @@ use crate::waker::rawwaker::VTABLE;
 ///
 /// Wake notifications may come from other threads. Only the associated
 /// calling thread should invoke `wait`, and there must be a single waiter.
-pub(crate) struct ThreadWaker{
+pub(crate) struct ThreadWaker {
     thread: Thread,
-    notified: AtomicBool
+    notified: AtomicBool,
 }
 
-impl ThreadWaker{
+impl ThreadWaker {
     /// Captures the current thread with no pending wake notification.
-    pub(crate) fn new()->Self{
+    pub(crate) fn new() -> Self {
         let t = thread::current();
-        Self { thread: t, notified: AtomicBool::new(false) }
+        Self {
+            thread: t,
+            notified: AtomicBool::new(false),
+        }
     }
 
     /// Creates a raw waker backed by one additional owned `Arc` reference.
@@ -30,7 +40,7 @@ impl ThreadWaker{
     /// raw waker should be consumed by `Waker::from_raw` (or otherwise have
     /// its owned reference released through the vtable); merely discarding
     /// a `RawWaker` does not release that reference.
-    pub(crate) fn create_raw_waker(self: &Arc<Self>)->RawWaker{
+    pub(crate) fn create_raw_waker(self: &Arc<Self>) -> RawWaker {
         let thread_waker = self.clone();
         // Transfer the cloned Arc's ownership to the raw waker. Its vtable
         // will release this reference on consuming wake or drop.
@@ -43,7 +53,7 @@ impl ThreadWaker{
     ///
     /// The notification is published before unparking so the waiter can
     /// observe it even if the park token has already been consumed.
-    pub(super) fn notify(&self){
+    pub(super) fn notify(&self) {
         // Release publishes preceding writes to a waiter that observes
         // this notification with its Acquire operation.
         self.notified.swap(true, Ordering::Release);
@@ -57,12 +67,12 @@ impl ThreadWaker{
     /// from `park`, including spurious returns. A wake between the flag
     /// check and parking supplies a park token, preventing that race from
     /// losing the notification.
-    pub(crate) fn wait(&self){
+    pub(crate) fn wait(&self) {
         // Atomically observe and clear a pending notification. Acquire
         // synchronizes with the Release operation that published it when
         // the returned value is true. The flag, not the park token, decides
         // when the root future should be polled again.
-        while !self.notified.swap(false, Ordering::Acquire){
+        while !self.notified.swap(false, Ordering::Acquire) {
             thread::park()
         }
     }

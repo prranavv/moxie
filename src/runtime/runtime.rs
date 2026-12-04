@@ -1,8 +1,21 @@
 use crate::{
-    RuntimeBuildError, runtime::{context::{enter, enter_execution, is_executing}, error::SpawnError, handle::RuntimeHandle, spawn::spawn_task, task_id::TaskIdGenerator}, scheduler::scheduler::Scheduler, waker::waker::ThreadWaker, worker::worker_pool::WorkerPool,
+    RuntimeBuildError,
+    runtime::{
+        context::{enter, enter_execution, is_executing},
+        error::SpawnError,
+        handle::RuntimeHandle,
+        spawn::spawn_task,
+        task_id::TaskIdGenerator,
+    },
+    scheduler::scheduler::Scheduler,
+    waker::waker::ThreadWaker,
+    worker::worker_pool::WorkerPool,
 };
 use std::{
-    future::Future, pin::pin, sync::Arc, task::{Context, Poll, Waker},
+    future::Future,
+    pin::pin,
+    sync::Arc,
+    task::{Context, Poll, Waker},
 };
 
 /// A multithreaded asynchronous runtime for executing futures
@@ -97,7 +110,7 @@ impl Runtime {
     /// rt.shutdown().unwrap();
     /// ```
     pub fn new(worker_count: usize) -> Self {
-        Self::try_new(worker_count).unwrap_or_else(|e| panic!("Failed to create runtime: {}",e))
+        Self::try_new(worker_count).unwrap_or_else(|e| panic!("Failed to create runtime: {}", e))
     }
 
     /// Attempts to create a runtime with the specified number of worker threads.
@@ -145,7 +158,7 @@ impl Runtime {
     ///     Err(RuntimeBuildError::InvalidWorkerCount)
     /// ));
     /// ```
-    pub fn try_new(worker_count: usize)->Result<Self,RuntimeBuildError>{
+    pub fn try_new(worker_count: usize) -> Result<Self, RuntimeBuildError> {
         Self::try_new_with_pool_factory(worker_count, WorkerPool::new)
     }
 
@@ -154,23 +167,21 @@ impl Runtime {
         pool_factory: F,
     ) -> Result<Self, RuntimeBuildError>
     where
-        F: FnOnce(
-            Arc<Scheduler>,
-            usize,
-            RuntimeHandle,
-        ) -> std::io::Result<WorkerPool>{
-
-        if worker_count==0{
-            return Err(RuntimeBuildError::InvalidWorkerCount)
+        F: FnOnce(Arc<Scheduler>, usize, RuntimeHandle) -> std::io::Result<WorkerPool>,
+    {
+        if worker_count == 0 {
+            return Err(RuntimeBuildError::InvalidWorkerCount);
         };
         let scheduler = Arc::new(Scheduler::new());
         let task_id_generator = Arc::new(TaskIdGenerator::new());
         let runtime_handle = RuntimeHandle::new(&scheduler, &task_id_generator);
         let worker_pool = pool_factory(scheduler.clone(), worker_count, runtime_handle)
-                .map_err(RuntimeBuildError::ThreadCreationFailed)?;
-        Ok(
-            Self { scheduler, worker_pool: Some(worker_pool), task_id_generator }
-        )
+            .map_err(RuntimeBuildError::ThreadCreationFailed)?;
+        Ok(Self {
+            scheduler,
+            worker_pool: Some(worker_pool),
+            task_id_generator,
+        })
     }
 
     /// Initiates graceful shutdown of the runtime and waits for its
@@ -235,10 +246,13 @@ impl Runtime {
     /// assert_eq!(counter.load(Ordering::Relaxed), 10);
     /// ```
     pub fn shutdown(mut self) -> std::thread::Result<()> {
-        if is_executing(){
+        if is_executing() {
             panic!("Cannot call shutdown from within an active runtime execution")
         }
-        let worker_pool= self.worker_pool.take().expect("Runtime invariant violated: missing worker pool");
+        let worker_pool = self
+            .worker_pool
+            .take()
+            .expect("Runtime invariant violated: missing worker pool");
         worker_pool.shutdown()
     }
 
@@ -320,7 +334,7 @@ impl Runtime {
     /// never completes.
     pub fn block_on<F: Future>(&self, future: F) -> F::Output {
         let _execution_guard = enter_execution();
-        if _execution_guard.is_none()  {
+        if _execution_guard.is_none() {
             panic!("Cannot call block_on from within an active runtime execution")
         }
         let handle = self.handle();
@@ -328,7 +342,7 @@ impl Runtime {
 
         let mut pinned_future = pin!(future);
 
-        let thread_waker=Arc::new(ThreadWaker::new());
+        let thread_waker = Arc::new(ThreadWaker::new());
         let rawwaker = thread_waker.create_raw_waker();
         let waker = unsafe { Waker::from_raw(rawwaker) };
         let mut cx = Context::from_waker(&waker);
@@ -432,15 +446,15 @@ impl Runtime {
     /// thread.join().unwrap();
     /// rt.shutdown().unwrap();
     /// ```
-    pub fn handle(&self) -> RuntimeHandle{
+    pub fn handle(&self) -> RuntimeHandle {
         RuntimeHandle::new(&self.scheduler, &self.task_id_generator)
     }
 }
 
-impl Drop for Runtime{
+impl Drop for Runtime {
     fn drop(&mut self) {
-        let worker_pool=self.worker_pool.take();
-        if let Some(worker_pool)=worker_pool{
+        let worker_pool = self.worker_pool.take();
+        if let Some(worker_pool) = worker_pool {
             worker_pool.initiate_shutdown();
         }
     }
@@ -448,8 +462,33 @@ impl Drop for Runtime{
 
 #[cfg(test)]
 mod tests {
-    use crate::{RuntimeBuildError, runtime::{builder::RuntimeBuilder, context::{current_handle, enter, is_executing}, error::SpawnError, handle::RuntimeHandle, runtime::Runtime}, spawn, task::id::Id};
-    use std::{cell::{Cell, RefCell}, future::poll_fn, panic::{AssertUnwindSafe, catch_unwind}, pin::{Pin, pin}, rc::Rc, sync::{Arc, Barrier, Mutex, atomic::{AtomicUsize, Ordering}, mpsc::{self, channel}}, task::{Context, Poll, Waker}, thread, time::{Duration, Instant}};
+    use crate::{
+        RuntimeBuildError,
+        runtime::{
+            builder::RuntimeBuilder,
+            context::{current_handle, enter, is_executing},
+            error::SpawnError,
+            handle::RuntimeHandle,
+            runtime::Runtime,
+        },
+        spawn,
+        task::id::Id,
+    };
+    use std::{
+        cell::{Cell, RefCell},
+        future::poll_fn,
+        panic::{AssertUnwindSafe, catch_unwind},
+        pin::{Pin, pin},
+        rc::Rc,
+        sync::{
+            Arc, Barrier, Mutex,
+            atomic::{AtomicUsize, Ordering},
+            mpsc::{self, channel},
+        },
+        task::{Context, Poll, Waker},
+        thread,
+        time::{Duration, Instant},
+    };
 
     #[test]
     fn test_runtime_ownership() {
@@ -499,45 +538,46 @@ mod tests {
     fn test_runtime_spawn() {
         let rt = Runtime::new(4);
 
-        let thread_id =thread::current().id();
+        let thread_id = thread::current().id();
 
-        let (tx,rx)= mpsc::channel();
-        let x=rt.spawn(async move{
-            let thread_id =thread::current().id();
+        let (tx, rx) = mpsc::channel();
+        let x = rt.spawn(async move {
+            let thread_id = thread::current().id();
             tx.send(thread_id).unwrap()
         });
         assert!(x.is_ok());
 
-        let rec = rx.recv_timeout(Duration::from_secs(5)) .unwrap();
-        assert_ne!(rec,thread_id);
+        let rec = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_ne!(rec, thread_id);
 
         rt.shutdown().unwrap();
     }
 
     #[test]
-    fn test_runtime_spawn_multiple_tasks(){
+    fn test_runtime_spawn_multiple_tasks() {
         let rt = Runtime::new(4);
         let atomic = Arc::new(AtomicUsize::new(0));
-        for _ in 0..100{
-            let clone=atomic.clone();
-            rt.spawn(async move{
+        for _ in 0..100 {
+            let clone = atomic.clone();
+            rt.spawn(async move {
                 clone.fetch_add(1, Ordering::Relaxed);
-            }).unwrap();
+            })
+            .unwrap();
         }
         rt.shutdown().unwrap();
 
-        assert_eq!(atomic.load(Ordering::Relaxed),100)
+        assert_eq!(atomic.load(Ordering::Relaxed), 100)
     }
 
     #[test]
-    fn test_runtime_spawn_self_waking_future(){
+    fn test_runtime_spawn_self_waking_future() {
         let rt = Runtime::new(4);
         let atomic = Arc::new(AtomicUsize::new(0));
         let clone = atomic.clone();
-        let future = poll_fn(move|cx|{
+        let future = poll_fn(move |cx| {
             let previous = clone.fetch_add(1, Ordering::SeqCst);
-            if previous==4{
-                return Poll::Ready(())
+            if previous == 4 {
+                return Poll::Ready(());
             }
             cx.waker().wake_by_ref();
             Poll::Pending
@@ -546,162 +586,164 @@ mod tests {
 
         rt.shutdown().unwrap();
 
-        assert_eq!(atomic.load(Ordering::SeqCst),5);
+        assert_eq!(atomic.load(Ordering::SeqCst), 5);
     }
 
     #[test]
-    fn test_runtime_spawn_after_shutdown(){
+    fn test_runtime_spawn_after_shutdown() {
         let rt = Runtime::new(4);
         let atomic = Arc::new(AtomicUsize::new(0));
         let clone = atomic.clone();
         rt.scheduler.initiate_shutdown();
 
-        let x=rt.spawn(async move{
+        let x = rt.spawn(async move {
             clone.fetch_add(1, Ordering::Relaxed);
         });
-        assert_eq!(x,Err(SpawnError::RuntimeNotRunning));
+        assert_eq!(x, Err(SpawnError::RuntimeNotRunning));
 
         rt.shutdown().unwrap();
-        assert_eq!(atomic.load(Ordering::Relaxed),0);
+        assert_eq!(atomic.load(Ordering::Relaxed), 0);
     }
 
     #[test]
-    fn test_runtime_spawn_id_exhaustion(){
+    fn test_runtime_spawn_id_exhaustion() {
         let rt = Runtime::new(4);
         let atomic = Arc::new(AtomicUsize::new(0));
         let clone = atomic.clone();
-        rt.task_id_generator.set_last_id(u64::MAX-1);
+        rt.task_id_generator.set_last_id(u64::MAX - 1);
 
-        let x=rt.spawn(async move{
+        let x = rt.spawn(async move {
             clone.fetch_add(1, Ordering::Relaxed);
         });
-        assert_eq!(x,Ok(()));
+        assert_eq!(x, Ok(()));
         let clone = atomic.clone();
 
-        let x=rt.spawn(async move{
+        let x = rt.spawn(async move {
             clone.fetch_add(1, Ordering::Relaxed);
         });
-        assert_eq!(x,Err(SpawnError::IdExhausted));
+        assert_eq!(x, Err(SpawnError::IdExhausted));
         let clone = atomic.clone();
-        
-        let x=rt.spawn(async move{
+
+        let x = rt.spawn(async move {
             clone.fetch_add(1, Ordering::Relaxed);
         });
-        assert_eq!(x,Err(SpawnError::IdExhausted));
-    
+        assert_eq!(x, Err(SpawnError::IdExhausted));
+
         rt.shutdown().unwrap();
 
-        assert_eq!(atomic.load(Ordering::Relaxed),1);
+        assert_eq!(atomic.load(Ordering::Relaxed), 1);
     }
 
     #[test]
-    fn test_runtime_concurrent_spawn(){
+    fn test_runtime_concurrent_spawn() {
         let rt = Arc::new(Runtime::new(4));
         let atomic = Arc::new(AtomicUsize::new(0));
 
         let barrier = Arc::new(Barrier::new(4));
         let mut handles = vec![];
-        for _ in 0..4{
+        for _ in 0..4 {
             let clone = atomic.clone();
             let clone_barrier = barrier.clone();
             let clone_rt = rt.clone();
-            let handle = thread::spawn(move||{
+            let handle = thread::spawn(move || {
                 clone_barrier.wait();
-                for _ in 0..100{
-                    let cx =clone_rt.clone();
-                    let c2 =clone.clone();
-                    cx.spawn(async move{
+                for _ in 0..100 {
+                    let cx = clone_rt.clone();
+                    let c2 = clone.clone();
+                    cx.spawn(async move {
                         c2.fetch_add(1, Ordering::Relaxed);
-                    }).unwrap();
+                    })
+                    .unwrap();
                 }
-                
             });
             handles.push(handle);
         }
 
-        for h in handles{
+        for h in handles {
             h.join().unwrap();
         }
 
-        let x=Arc::try_unwrap(rt).ok().unwrap();
+        let x = Arc::try_unwrap(rt).ok().unwrap();
         x.shutdown().unwrap();
 
-        assert_eq!(atomic.load(Ordering::Relaxed),400)
+        assert_eq!(atomic.load(Ordering::Relaxed), 400)
     }
 
     #[test]
-    fn test_runtime_handle_ownership(){
+    fn test_runtime_handle_ownership() {
         let rt = RuntimeBuilder::new().worker_threads(4).build().unwrap();
-        assert_eq!(Arc::strong_count(&rt.scheduler),6);
-        assert_eq!(Arc::strong_count(&rt.task_id_generator),5);
+        assert_eq!(Arc::strong_count(&rt.scheduler), 6);
+        assert_eq!(Arc::strong_count(&rt.task_id_generator), 5);
         assert_eq!(Arc::weak_count(&rt.scheduler), 4);
 
         let handle = rt.handle();
-        assert_eq!(Arc::strong_count(&rt.scheduler),6);
-        assert_eq!(Arc::strong_count(&rt.task_id_generator),6);
+        assert_eq!(Arc::strong_count(&rt.scheduler), 6);
+        assert_eq!(Arc::strong_count(&rt.task_id_generator), 6);
         assert_eq!(Arc::weak_count(&rt.scheduler), 5);
 
         drop(handle);
-        assert_eq!(Arc::strong_count(&rt.scheduler),6);
-        assert_eq!(Arc::strong_count(&rt.task_id_generator),5);
+        assert_eq!(Arc::strong_count(&rt.scheduler), 6);
+        assert_eq!(Arc::strong_count(&rt.task_id_generator), 5);
         assert_eq!(Arc::weak_count(&rt.scheduler), 4);
 
         rt.shutdown().unwrap();
     }
     #[test]
-    fn test_runtime_handle_cloning(){
+    fn test_runtime_handle_cloning() {
         let rt = RuntimeBuilder::new().worker_threads(4).build().unwrap();
-        assert_eq!(Arc::strong_count(&rt.scheduler),6);
+        assert_eq!(Arc::strong_count(&rt.scheduler), 6);
         assert_eq!(Arc::weak_count(&rt.scheduler), 4);
-        assert_eq!(Arc::strong_count(&rt.task_id_generator),5);
-        
+        assert_eq!(Arc::strong_count(&rt.task_id_generator), 5);
+
         let handle1 = rt.handle();
-        assert_eq!(Arc::strong_count(&rt.scheduler),6);
+        assert_eq!(Arc::strong_count(&rt.scheduler), 6);
         assert_eq!(Arc::weak_count(&rt.scheduler), 5);
-        assert_eq!(Arc::strong_count(&rt.task_id_generator),6);
-    
-        let handle2 = handle1.clone();        
-        assert_eq!(Arc::strong_count(&rt.scheduler),6);
+        assert_eq!(Arc::strong_count(&rt.task_id_generator), 6);
+
+        let handle2 = handle1.clone();
+        assert_eq!(Arc::strong_count(&rt.scheduler), 6);
         assert_eq!(Arc::weak_count(&rt.scheduler), 6);
-        assert_eq!(Arc::strong_count(&rt.task_id_generator),7);
-    
-        let handle3 = handle1.clone();        
-        assert_eq!(Arc::strong_count(&rt.scheduler),6);
+        assert_eq!(Arc::strong_count(&rt.task_id_generator), 7);
+
+        let handle3 = handle1.clone();
+        assert_eq!(Arc::strong_count(&rt.scheduler), 6);
         assert_eq!(Arc::weak_count(&rt.scheduler), 7);
-        assert_eq!(Arc::strong_count(&rt.task_id_generator),8);
-    
+        assert_eq!(Arc::strong_count(&rt.task_id_generator), 8);
+
         drop(handle1);
-        assert_eq!(Arc::strong_count(&rt.scheduler),6);
+        assert_eq!(Arc::strong_count(&rt.scheduler), 6);
         assert_eq!(Arc::weak_count(&rt.scheduler), 6);
-        assert_eq!(Arc::strong_count(&rt.task_id_generator),7);
-        
+        assert_eq!(Arc::strong_count(&rt.task_id_generator), 7);
+
         drop(handle2);
-        assert_eq!(Arc::strong_count(&rt.scheduler),6);
+        assert_eq!(Arc::strong_count(&rt.scheduler), 6);
         assert_eq!(Arc::weak_count(&rt.scheduler), 5);
-        assert_eq!(Arc::strong_count(&rt.task_id_generator),6);
-        
+        assert_eq!(Arc::strong_count(&rt.task_id_generator), 6);
+
         drop(handle3);
-        assert_eq!(Arc::strong_count(&rt.scheduler),6);
+        assert_eq!(Arc::strong_count(&rt.scheduler), 6);
         assert_eq!(Arc::weak_count(&rt.scheduler), 4);
-        assert_eq!(Arc::strong_count(&rt.task_id_generator),5);
+        assert_eq!(Arc::strong_count(&rt.task_id_generator), 5);
 
         rt.shutdown().unwrap();
     }
 
     #[test]
-    fn test_runtime_handle_spawn(){
+    fn test_runtime_handle_spawn() {
         let rt = RuntimeBuilder::new().worker_threads(4).build().unwrap();
         let handle = rt.handle();
 
         let atomic = Arc::new(AtomicUsize::new(0));
         let ca = atomic.clone();
-        let external_thread =  thread::spawn(move ||{
-            for _ in 0..100{
+        let external_thread = thread::spawn(move || {
+            for _ in 0..100 {
                 let clone_handle = handle.clone();
                 let clone_counter = atomic.clone();
-                clone_handle.spawn(async move{
-                    clone_counter.fetch_add(1, Ordering::Relaxed);
-                }).unwrap();
+                clone_handle
+                    .spawn(async move {
+                        clone_counter.fetch_add(1, Ordering::Relaxed);
+                    })
+                    .unwrap();
             }
         });
 
@@ -709,35 +751,50 @@ mod tests {
 
         rt.shutdown().unwrap();
 
-        assert_eq!(ca.load(Ordering::Relaxed),100)
+        assert_eq!(ca.load(Ordering::Relaxed), 100)
     }
 
     #[test]
-    fn test_runtime_handle_shared_id_namespace(){
+    fn test_runtime_handle_shared_id_namespace() {
         let rt = RuntimeBuilder::new().worker_threads(4).build().unwrap();
         let handle = rt.handle();
-        let handle2= rt.handle();
+        let handle2 = rt.handle();
 
         let atomic = Arc::new(AtomicUsize::new(0));
-        let clone1=atomic.clone();
-        let clone2=atomic.clone();
-        let clone3=atomic.clone();
-        let clone4=atomic.clone();
-        let clone5=atomic.clone();
-        rt.spawn(async move {atomic.fetch_add(1, Ordering::Relaxed);}).unwrap();
+        let clone1 = atomic.clone();
+        let clone2 = atomic.clone();
+        let clone3 = atomic.clone();
+        let clone4 = atomic.clone();
+        let clone5 = atomic.clone();
+        rt.spawn(async move {
+            atomic.fetch_add(1, Ordering::Relaxed);
+        })
+        .unwrap();
 
-        handle.spawn(async move{clone1.fetch_add(1, Ordering::Relaxed);}).unwrap();
+        handle
+            .spawn(async move {
+                clone1.fetch_add(1, Ordering::Relaxed);
+            })
+            .unwrap();
 
-        handle2.spawn(async move{clone2.fetch_add(1, Ordering::Relaxed);}).unwrap();
+        handle2
+            .spawn(async move {
+                clone2.fetch_add(1, Ordering::Relaxed);
+            })
+            .unwrap();
 
-        rt.spawn(async move {clone3.fetch_add(1, Ordering::Relaxed);}).unwrap();
+        rt.spawn(async move {
+            clone3.fetch_add(1, Ordering::Relaxed);
+        })
+        .unwrap();
 
-        handle.spawn(async move{clone4.fetch_add(1, Ordering::Relaxed);}).unwrap();
-    
-        assert_eq!(
-            rt.task_id_generator.allocate(),
-            Some(Id(6))
-        );
+        handle
+            .spawn(async move {
+                clone4.fetch_add(1, Ordering::Relaxed);
+            })
+            .unwrap();
+
+        assert_eq!(rt.task_id_generator.allocate(), Some(Id(6)));
 
         rt.shutdown().unwrap();
 
@@ -745,10 +802,10 @@ mod tests {
     }
 
     #[test]
-    fn test_runtime_handle_after_shutdown(){
+    fn test_runtime_handle_after_shutdown() {
         let rt = RuntimeBuilder::new().worker_threads(4).build().unwrap();
         let handle = rt.handle();
-        let handle2= rt.handle();
+        let handle2 = rt.handle();
 
         let weak_scheduler = Arc::downgrade(&rt.scheduler);
 
@@ -759,22 +816,22 @@ mod tests {
 
         assert!(weak_scheduler.upgrade().is_none());
 
-        let x=handle.spawn(async move{
+        let x = handle.spawn(async move {
             clone.fetch_add(1, Ordering::Relaxed);
         });
 
-        assert_eq!(x,Err(SpawnError::RuntimeNotRunning));
+        assert_eq!(x, Err(SpawnError::RuntimeNotRunning));
 
-        let x=handle2.spawn(async move{
+        let x = handle2.spawn(async move {
             clone2.fetch_add(1, Ordering::Relaxed);
         });
 
-        assert_eq!(x,Err(SpawnError::RuntimeNotRunning));
-        assert_eq!(atomic.load(Ordering::Relaxed),0);
+        assert_eq!(x, Err(SpawnError::RuntimeNotRunning));
+        assert_eq!(atomic.load(Ordering::Relaxed), 0);
     }
 
     #[test]
-    fn test_runtime_handle_spawn_child_tasks(){
+    fn test_runtime_handle_spawn_child_tasks() {
         let rt = RuntimeBuilder::new().worker_threads(4).build().unwrap();
         let handle = rt.handle();
 
@@ -786,73 +843,85 @@ mod tests {
         let clone5 = atomic.clone();
         let clone6 = atomic.clone();
 
-        let (tx,rx) = mpsc::channel();
+        let (tx, rx) = mpsc::channel();
 
-        rt.spawn(async move{
-            handle.spawn(async move{
-                clone.fetch_add(1, Ordering::Relaxed);
-            }).unwrap();
-            handle.spawn(async move{
-                clone2.fetch_add(1, Ordering::Relaxed);
-            }).unwrap();
-            handle.spawn(async move{
-                clone3.fetch_add(1, Ordering::Relaxed);
-            }).unwrap();
-            handle.spawn(async move{
-                clone4.fetch_add(1, Ordering::Relaxed);
-            }).unwrap();
-            handle.spawn(async move{
-                clone5.fetch_add(1, Ordering::Relaxed);
-            }).unwrap();
+        rt.spawn(async move {
+            handle
+                .spawn(async move {
+                    clone.fetch_add(1, Ordering::Relaxed);
+                })
+                .unwrap();
+            handle
+                .spawn(async move {
+                    clone2.fetch_add(1, Ordering::Relaxed);
+                })
+                .unwrap();
+            handle
+                .spawn(async move {
+                    clone3.fetch_add(1, Ordering::Relaxed);
+                })
+                .unwrap();
+            handle
+                .spawn(async move {
+                    clone4.fetch_add(1, Ordering::Relaxed);
+                })
+                .unwrap();
+            handle
+                .spawn(async move {
+                    clone5.fetch_add(1, Ordering::Relaxed);
+                })
+                .unwrap();
             clone6.fetch_add(1, Ordering::Relaxed);
             tx.send(()).unwrap();
-        }).unwrap();
+        })
+        .unwrap();
 
         rx.recv_timeout(Duration::from_secs(5)).unwrap();
         rt.shutdown().unwrap();
 
-        assert_eq!(atomic.load(Ordering::Relaxed),6)
+        assert_eq!(atomic.load(Ordering::Relaxed), 6)
     }
 
     #[test]
-    fn test_runtime_handle_concurrent_spawn_and_shutdown(){
+    fn test_runtime_handle_concurrent_spawn_and_shutdown() {
         let rt = RuntimeBuilder::new().worker_threads(4).build().unwrap();
         let handle = rt.handle();
 
         let weak_scheduler = Arc::downgrade(&rt.scheduler);
         let atomic = Arc::new(AtomicUsize::new(0));
-        let clone1= atomic.clone();
+        let clone1 = atomic.clone();
 
-        let success =  Arc::new(AtomicUsize::new(0));
-        let rejected=  Arc::new(AtomicUsize::new(0));
+        let success = Arc::new(AtomicUsize::new(0));
+        let rejected = Arc::new(AtomicUsize::new(0));
 
         let clone_success = success.clone();
         let clone_rejected = rejected.clone();
 
         let barrier = Arc::new(Barrier::new(2));
-        let (tx,rx)=mpsc::channel::<()>();
-        let clone_barrier =  barrier.clone();
-        let producer = thread::spawn(move||{
+        let (tx, rx) = mpsc::channel::<()>();
+        let clone_barrier = barrier.clone();
+        let producer = thread::spawn(move || {
             clone_barrier.wait();
-            for _ in 0..100{
-                let clone2 =clone1.clone();
-                let result=handle.spawn(async move{
+            for _ in 0..100 {
+                let clone2 = clone1.clone();
+                let result = handle.spawn(async move {
                     clone2.fetch_add(1, Ordering::Relaxed);
                 });
-                match result{
-                    Ok(())=>{
+                match result {
+                    Ok(()) => {
                         clone_success.fetch_add(1, Ordering::Relaxed);
-                    },
-                    Err(SpawnError::RuntimeNotRunning)=>{
-                        clone_rejected.fetch_add(1,Ordering::Relaxed);
-                    },
-                    Err(e)=>{panic!("Unexpected spawn error: {:?}", e)}
+                    }
+                    Err(SpawnError::RuntimeNotRunning) => {
+                        clone_rejected.fetch_add(1, Ordering::Relaxed);
+                    }
+                    Err(e) => {
+                        panic!("Unexpected spawn error: {:?}", e)
+                    }
                 }
             }
         });
-        
-        
-        let result=thread::spawn(move||{
+
+        let result = thread::spawn(move || {
             barrier.wait();
             rt.shutdown().unwrap();
             tx.send(()).unwrap();
@@ -868,254 +937,256 @@ mod tests {
             success.load(Ordering::Relaxed)
         );
 
-        assert_eq!(success.load(Ordering::Relaxed)+rejected.load(Ordering::Relaxed),100);
-        assert!(weak_scheduler.upgrade().is_none()) 
+        assert_eq!(
+            success.load(Ordering::Relaxed) + rejected.load(Ordering::Relaxed),
+            100
+        );
+        assert!(weak_scheduler.upgrade().is_none())
     }
 
     #[test]
-    fn test_global_spawn_id_exhaustion(){
+    fn test_global_spawn_id_exhaustion() {
         let rt = Runtime::new(4);
-        rt.task_id_generator.set_last_id(u64::MAX-1);
+        rt.task_id_generator.set_last_id(u64::MAX - 1);
 
         let _guard = enter(rt.handle());
         let counter = Arc::new(AtomicUsize::new(0));
         let clone = counter.clone();
 
-        let r=spawn(async move {
+        let r = spawn(async move {
             clone.fetch_add(1, Ordering::Relaxed);
         });
 
         assert!(r.is_ok());
 
         let clone = counter.clone();
-        let r=spawn(async move {
+        let r = spawn(async move {
             clone.fetch_add(1, Ordering::Relaxed);
         });
-        assert_eq!(r,Err(SpawnError::IdExhausted));
+        assert_eq!(r, Err(SpawnError::IdExhausted));
         let clone = counter.clone();
-        let r=spawn(async move {
+        let r = spawn(async move {
             clone.fetch_add(1, Ordering::Relaxed);
         });
-        assert_eq!(r,Err(SpawnError::IdExhausted));
-    
+        assert_eq!(r, Err(SpawnError::IdExhausted));
+
         drop(_guard);
 
         rt.shutdown().unwrap();
-        assert_eq!(counter.load(Ordering::Relaxed),1);
+        assert_eq!(counter.load(Ordering::Relaxed), 1);
     }
 
     #[test]
-    fn test_block_on_notification_survives_token_consumption(){
-        let (tx,rx)= mpsc::channel();
-        let t=thread::spawn(move ||{
-            let mut poll_counter =0;
-            let future = poll_fn(|cx|{
-                if poll_counter==1{
+    fn test_block_on_notification_survives_token_consumption() {
+        let (tx, rx) = mpsc::channel();
+        let t = thread::spawn(move || {
+            let mut poll_counter = 0;
+            let future = poll_fn(|cx| {
+                if poll_counter == 1 {
                     return Poll::Ready(42);
                 }
-                poll_counter+=1;
+                poll_counter += 1;
                 cx.waker().wake_by_ref();
                 thread::park();
                 Poll::Pending
             });
 
             let rt = Runtime::new(4);
-            let r=rt.block_on(future);
+            let r = rt.block_on(future);
 
             rt.shutdown().unwrap();
             tx.send(r).unwrap();
         });
         let r = rx.recv_timeout(Duration::from_secs(4)).unwrap();
-        assert_eq!(r,42);
+        assert_eq!(r, 42);
         t.join().unwrap();
     }
 
-    struct SharedResult<T>{
+    struct SharedResult<T> {
         result: Option<T>,
         waker: Option<Waker>,
     }
 
-    struct ResultFuture<T>{
-        shared_result: Arc<Mutex<SharedResult<T>>>
+    struct ResultFuture<T> {
+        shared_result: Arc<Mutex<SharedResult<T>>>,
     }
 
     impl<T> ResultFuture<T> {
         fn new() -> Self {
-            let shared_result = SharedResult{result:None,waker: None};
-            Self { shared_result: Arc::new(Mutex::new(shared_result)) }
+            let shared_result = SharedResult {
+                result: None,
+                waker: None,
+            };
+            Self {
+                shared_result: Arc::new(Mutex::new(shared_result)),
+            }
         }
     }
 
     impl<T> Future for ResultFuture<T> {
         type Output = T;
-        
-        fn poll(
-            self: Pin<&mut Self>,
-            cx: &mut Context<'_>,
-        ) -> Poll<Self::Output> {
-            let mut lock=self.shared_result.lock().unwrap();
-            if let Some(result)=lock.result.take(){
+
+        fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+            let mut lock = self.shared_result.lock().unwrap();
+            if let Some(result) = lock.result.take() {
                 lock.waker.take();
                 drop(lock);
-                return Poll::Ready(result)
+                return Poll::Ready(result);
             }
-            lock.waker=Some(cx.waker().clone());
+            lock.waker = Some(cx.waker().clone());
             drop(lock);
             Poll::Pending
         }
     }
 
-    fn publish_result<T>(
-        shared_result: &Mutex<SharedResult<T>>,
-        result: T,
-    ) {
+    fn publish_result<T>(shared_result: &Mutex<SharedResult<T>>, result: T) {
         let mut state = shared_result.lock().unwrap();
-        state.result=Some(result);
+        state.result = Some(result);
         let waker = state.waker.take();
         drop(state);
-        if let Some(waker)=waker{
+        if let Some(waker) = waker {
             waker.wake();
         }
     }
 
     #[test]
-    fn test_block_on_awaits_worker_result(){
-        let (tx,rx) = channel();
-        let external = thread::spawn(move ||{
+    fn test_block_on_awaits_worker_result() {
+        let (tx, rx) = channel();
+        let external = thread::spawn(move || {
             let rt = Runtime::new(4);
-            let val=rt.block_on(async{
-                let r: ResultFuture<u64>= ResultFuture::new();
+            let val = rt.block_on(async {
+                let r: ResultFuture<u64> = ResultFuture::new();
                 let state = r.shared_result.clone();
-                spawn(async move{
+                spawn(async move {
                     publish_result(&state, 42);
-                }).unwrap();
+                })
+                .unwrap();
 
-                
                 r.await
             });
             rt.shutdown().unwrap();
             tx.send(val).unwrap();
         });
 
-        let v =rx.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert_eq!(v,42);
+        let v = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(v, 42);
 
         external.join().unwrap();
     }
 
     #[test]
-    fn test_result_published_before_first_poll(){
-        let r: ResultFuture<u64>= ResultFuture::new();
+    fn test_result_published_before_first_poll() {
+        let r: ResultFuture<u64> = ResultFuture::new();
         let state = r.shared_result.clone();
         publish_result(&state, 42);
 
-        assert_eq!(state.lock().unwrap().result,Some(42));
+        assert_eq!(state.lock().unwrap().result, Some(42));
 
         let future = pin!(r);
         let waker = Waker::noop();
 
         let mut context = Context::from_waker(waker);
 
-        let result=future.poll(&mut context);
-        assert_eq!(Poll::Ready(42),result);
+        let result = future.poll(&mut context);
+        assert_eq!(Poll::Ready(42), result);
 
         assert!(state.lock().unwrap().result.is_none());
         assert!(state.lock().unwrap().waker.is_none());
     }
 
     #[test]
-    fn test_worker_wakes_pending_root_future(){
-        let (tx,rx) = channel();
-        let external = thread::spawn(move ||{
+    fn test_worker_wakes_pending_root_future() {
+        let (tx, rx) = channel();
+        let external = thread::spawn(move || {
             let rt = Runtime::new(4);
-            let val=rt.block_on(async{
-                let r: ResultFuture<u64>= ResultFuture::new();
-                let barrier =  Arc::new(Barrier::new(2));
-                let clone_barrier=barrier.clone();
+            let val = rt.block_on(async {
+                let r: ResultFuture<u64> = ResultFuture::new();
+                let barrier = Arc::new(Barrier::new(2));
+                let clone_barrier = barrier.clone();
                 let state = r.shared_result.clone();
-                spawn(async move{
+                spawn(async move {
                     clone_barrier.wait();
                     publish_result(&state, 42);
-                }).unwrap();
+                })
+                .unwrap();
 
-                let clone_barrier=barrier.clone();
+                let clone_barrier = barrier.clone();
                 let mut future = pin!(r);
                 let mut first_poll = true;
-                
-                poll_fn(move |cx|{
-                    let result =future.as_mut().poll(cx);
-                    if first_poll{
-                        assert_eq!(result,Poll::Pending);
-                        first_poll=false;
+
+                poll_fn(move |cx| {
+                    let result = future.as_mut().poll(cx);
+                    if first_poll {
+                        assert_eq!(result, Poll::Pending);
+                        first_poll = false;
                         clone_barrier.wait();
                     }
-                    result    
-                }).await
+                    result
+                })
+                .await
             });
             rt.shutdown().unwrap();
             tx.send(val).unwrap();
         });
 
-        let v =rx.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert_eq!(v,42);
+        let v = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(v, 42);
 
         external.join().unwrap();
     }
 
     #[test]
-    fn test_block_on_executes_on_calling_thread(){
+    fn test_block_on_executes_on_calling_thread() {
         let rt = Runtime::new(4);
         let thread_id = thread::current().id();
 
-        let t2=rt.block_on(async{
-            thread::current().id()
-        });
+        let t2 = rt.block_on(async { thread::current().id() });
 
-        assert_eq!(t2,thread_id);
+        assert_eq!(t2, thread_id);
 
         rt.shutdown().unwrap()
     }
 
     #[test]
-    fn test_block_on_accepts_non_send_future(){
+    fn test_block_on_accepts_non_send_future() {
         let rt = Runtime::new(4);
 
         let val = Rc::new(RefCell::new(10_u64));
-        let clone_val=val.clone();
+        let clone_val = val.clone();
 
-        let value=rt.block_on(async move{
-            let mut x=clone_val.borrow_mut();
-            *x+=32;
+        let value = rt.block_on(async move {
+            let mut x = clone_val.borrow_mut();
+            *x += 32;
             *x
         });
 
-        assert_eq!(value,*val.borrow());
+        assert_eq!(value, *val.borrow());
 
         rt.shutdown().unwrap()
     }
 
     #[test]
-    fn test_block_on_accepts_non_static_future(){
+    fn test_block_on_accepts_non_static_future() {
         let rt = Runtime::new(4);
-        let mut var =10_u64;
-        let x = rt.block_on(async{
-            var+=32;
+        let mut var = 10_u64;
+        let x = rt.block_on(async {
+            var += 32;
             var
         });
 
-        assert_eq!(x,var);
-        assert_eq!(x,42);
+        assert_eq!(x, var);
+        assert_eq!(x, 42);
 
         rt.shutdown().unwrap();
     }
 
     #[test]
-    fn test_block_on_restores_context_after_panic(){
+    fn test_block_on_restores_context_after_panic() {
         let rt_a = Runtime::new(4);
         let rt_b = Runtime::new(4);
 
         let _guard = enter(rt_a.handle());
-        let result = catch_unwind(AssertUnwindSafe(||{
+        let result = catch_unwind(AssertUnwindSafe(|| {
             rt_b.block_on(async {
                 assert!(current_handle().unwrap().same_runtime(&rt_b.handle()));
                 panic!("Intentional root future panic");
@@ -1132,9 +1203,9 @@ mod tests {
     }
 
     #[test]
-    fn test_block_on_can_execute_after_panic(){
+    fn test_block_on_can_execute_after_panic() {
         let rt = Runtime::new(4);
-        let result = catch_unwind(AssertUnwindSafe(||{
+        let result = catch_unwind(AssertUnwindSafe(|| {
             rt.block_on(async {
                 assert!(current_handle().unwrap().same_runtime(&rt.handle()));
                 panic!("Intentional root future panic");
@@ -1143,11 +1214,11 @@ mod tests {
         assert!(result.is_err());
         assert!(current_handle().is_none());
 
-        let val=rt.block_on(async {
+        let val = rt.block_on(async {
             assert!(current_handle().unwrap().same_runtime(&rt.handle()));
             42
         });
-        assert_eq!(val,42);
+        assert_eq!(val, 42);
         assert!(current_handle().is_none());
 
         rt.shutdown().unwrap();
@@ -1161,30 +1232,28 @@ mod tests {
     impl Future for DropCheckFuture {
         type Output = ();
 
-        fn poll(
-            self: Pin<&mut Self>,
-            _cx: &mut Context<'_>,
-        ) -> Poll<Self::Output> {
+        fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
             Poll::Ready(())
         }
     }
 
     impl Drop for DropCheckFuture {
         fn drop(&mut self) {
-            let matches = current_handle()
-                .is_some_and(|handle| {
-                    handle.same_runtime(&self.expected_handle)
-                });
+            let matches =
+                current_handle().is_some_and(|handle| handle.same_runtime(&self.expected_handle));
 
             self.dropped_with_context.set(matches);
         }
     }
 
     #[test]
-    fn test_block_on_drops_future_with_runtime_context(){
+    fn test_block_on_drops_future_with_runtime_context() {
         let rt = Runtime::new(4);
         let x = Rc::new(Cell::new(false));
-        let drop_future = DropCheckFuture{expected_handle: rt.handle(), dropped_with_context: x.clone()};
+        let drop_future = DropCheckFuture {
+            expected_handle: rt.handle(),
+            dropped_with_context: x.clone(),
+        };
 
         rt.block_on(drop_future);
         assert!(x.get());
@@ -1194,21 +1263,21 @@ mod tests {
     }
 
     #[test]
-    fn test_handle_rejects_spawn_after_runtime_drop(){
+    fn test_handle_rejects_spawn_after_runtime_drop() {
         let rt = Runtime::new(4);
         let handle = rt.handle();
         let scheduler = rt.scheduler.clone();
 
         drop(rt);
 
-        let result=handle.spawn(async{});
-        assert_eq!(result,Err(SpawnError::RuntimeNotRunning));
+        let result = handle.spawn(async {});
+        assert_eq!(result, Err(SpawnError::RuntimeNotRunning));
 
         drop(scheduler);
     }
 
     #[test]
-    fn test_runtime_drop_releases_scheduler(){
+    fn test_runtime_drop_releases_scheduler() {
         let rt = Runtime::new(4);
 
         let weak_scheduler = Arc::downgrade(&rt.scheduler);
@@ -1216,66 +1285,69 @@ mod tests {
 
         let start = Instant::now();
 
-        while weak_scheduler.strong_count()>0{
-            assert!(start.elapsed()<Duration::from_secs(5));
+        while weak_scheduler.strong_count() > 0 {
+            assert!(start.elapsed() < Duration::from_secs(5));
             thread::yield_now();
         }
 
-        assert!(weak_scheduler.strong_count()==0);
+        assert!(weak_scheduler.strong_count() == 0);
         assert!(weak_scheduler.upgrade().is_none())
     }
 
     #[test]
-    fn test_runtime_drop_drains_registered_tasks(){
-        let (tx2,rx2) = channel();
+    fn test_runtime_drop_drains_registered_tasks() {
+        let (tx2, rx2) = channel();
         let counter = Arc::new(AtomicUsize::new(0));
-        let counter_clone =counter.clone();
-        let external= thread::spawn(move ||{
+        let counter_clone = counter.clone();
+        let external = thread::spawn(move || {
             let rt = Runtime::new(1);
-            let (tx,rx) = channel();
-            rt.spawn(async move{
+            let (tx, rx) = channel();
+            rt.spawn(async move {
                 rx.recv_timeout(Duration::from_secs(5)).unwrap();
-            }).unwrap();
+            })
+            .unwrap();
 
-            for _ in 0..10{
-                let value=tx2.clone();
-                let clone =counter.clone();
-                rt.spawn(async move{
+            for _ in 0..10 {
+                let value = tx2.clone();
+                let clone = counter.clone();
+                rt.spawn(async move {
                     clone.fetch_add(1, Ordering::Relaxed);
                     value.send(()).unwrap();
-                }).unwrap();
+                })
+                .unwrap();
             }
             drop(rt);
 
             tx.send(()).unwrap();
         });
-        for _ in 0..10{
+        for _ in 0..10 {
             rx2.recv_timeout(Duration::from_secs(5)).unwrap();
         }
 
-        assert_eq!(counter_clone.load(Ordering::Relaxed),10);
+        assert_eq!(counter_clone.load(Ordering::Relaxed), 10);
 
         external.join().unwrap()
     }
 
     #[test]
-    fn test_runtime_drop_does_not_wait_for_active_tasks(){
+    fn test_runtime_drop_does_not_wait_for_active_tasks() {
         let rt = Runtime::new(1);
 
-        let (tx,rx) = channel();
-        let (tx2,rx2) = channel::<()>();
+        let (tx, rx) = channel();
+        let (tx2, rx2) = channel::<()>();
         let (completed_tx, completed_rx) = channel::<()>();
 
-        rt.spawn(async move{
+        rt.spawn(async move {
             tx.send(()).unwrap();
             rx2.recv().unwrap();
             completed_tx.send(()).unwrap();
-        }).unwrap();
+        })
+        .unwrap();
 
         rx.recv_timeout(Duration::from_secs(5)).unwrap();
 
-        let (tx3,rx3) = channel::<()>();
-        let external=thread::spawn(move ||{
+        let (tx3, rx3) = channel::<()>();
+        let external = thread::spawn(move || {
             drop(rt);
             tx3.send(()).unwrap();
         });
@@ -1288,47 +1360,51 @@ mod tests {
     }
 
     #[test]
-    fn test_runtime_can_be_dropped_inside_own_worker(){
+    fn test_runtime_can_be_dropped_inside_own_worker() {
         let rt = Runtime::new(1);
         let handle = rt.handle();
         let weak_scheduler = Arc::downgrade(&rt.scheduler);
 
         let (completed_tx, completed_rx) = channel::<()>();
-        handle.spawn(async move{
-            drop(rt);
-            completed_tx.send(()).unwrap()
-        }).unwrap();
+        handle
+            .spawn(async move {
+                drop(rt);
+                completed_tx.send(()).unwrap()
+            })
+            .unwrap();
 
         completed_rx.recv_timeout(Duration::from_secs(5)).unwrap();
 
         let start = Instant::now();
 
-        while weak_scheduler.strong_count()>0{
-            assert!(start.elapsed()<Duration::from_secs(5));
+        while weak_scheduler.strong_count() > 0 {
+            assert!(start.elapsed() < Duration::from_secs(5));
             thread::yield_now();
         }
 
-        assert!(weak_scheduler.strong_count()==0);
+        assert!(weak_scheduler.strong_count() == 0);
         assert!(weak_scheduler.upgrade().is_none())
     }
 
     #[test]
-    fn test_shutdown_rejected_inside_own_worker(){
+    fn test_shutdown_rejected_inside_own_worker() {
         let rt = Runtime::new(1);
         let handle = rt.handle();
         let weak_scheduler = Arc::downgrade(&rt.scheduler);
 
         let (completed_tx, completed_rx) = channel();
-        handle.spawn(async move{
-            let result = catch_unwind(AssertUnwindSafe(move||{
-                rt.shutdown().unwrap();
-            }));
-            completed_tx.send(result).unwrap()
-        }).unwrap();
+        handle
+            .spawn(async move {
+                let result = catch_unwind(AssertUnwindSafe(move || {
+                    rt.shutdown().unwrap();
+                }));
+                completed_tx.send(result).unwrap()
+            })
+            .unwrap();
         let result = completed_rx.recv_timeout(Duration::from_secs(5)).unwrap();
         assert!(result.is_err());
 
-        let error= result.unwrap_err();
+        let error = result.unwrap_err();
 
         assert_eq!(
             error.downcast_ref::<&str>().copied(),
@@ -1336,28 +1412,28 @@ mod tests {
         );
 
         let start = Instant::now();
-        while weak_scheduler.strong_count()>0{
-            assert!(start.elapsed()<Duration::from_secs(5));
+        while weak_scheduler.strong_count() > 0 {
+            assert!(start.elapsed() < Duration::from_secs(5));
             thread::yield_now();
         }
 
-        assert!(weak_scheduler.strong_count()==0);
+        assert!(weak_scheduler.strong_count() == 0);
         assert!(weak_scheduler.upgrade().is_none())
     }
 
     #[test]
-    fn test_shutdown_rejected_inside_root_future(){
+    fn test_shutdown_rejected_inside_root_future() {
         let rt_a = Runtime::new(4);
         let rt_b = Runtime::new(4);
-    
+
         let weak_scheduler = Arc::downgrade(&rt_b.scheduler);
-        let val=rt_a.block_on(async{
-            let result = catch_unwind(AssertUnwindSafe(move||{
+        let val = rt_a.block_on(async {
+            let result = catch_unwind(AssertUnwindSafe(move || {
                 rt_b.shutdown().unwrap();
             }));
             assert!(result.is_err());
 
-            let error= result.unwrap_err();
+            let error = result.unwrap_err();
 
             assert_eq!(
                 error.downcast_ref::<&str>().copied(),
@@ -1367,12 +1443,12 @@ mod tests {
             assert!(current_handle().unwrap().same_runtime(&rt_a.handle()));
             42
         });
-        assert_eq!(val,42);
+        assert_eq!(val, 42);
         assert!(current_handle().is_none());
 
         let start = Instant::now();
-        while weak_scheduler.strong_count()>0{
-            assert!(start.elapsed()<Duration::from_secs(5));
+        while weak_scheduler.strong_count() > 0 {
+            assert!(start.elapsed() < Duration::from_secs(5));
             thread::yield_now();
         }
 
@@ -1380,7 +1456,7 @@ mod tests {
     }
 
     #[test]
-    fn test_shutdown_with_existing_runtime_context(){
+    fn test_shutdown_with_existing_runtime_context() {
         let rt = Runtime::new(4);
         let handle = rt.handle();
         let weak_scheduler = Arc::downgrade(&rt.scheduler);
@@ -1388,38 +1464,38 @@ mod tests {
 
         assert!(current_handle().unwrap().same_runtime(&rt.handle()));
         assert!(!is_executing());
-        
+
         rt.shutdown().unwrap();
 
         assert!(current_handle().unwrap().same_runtime(&handle));
-        
+
         assert!(weak_scheduler.upgrade().is_none());
         drop(_guard);
         assert!(current_handle().is_none());
     }
 
     #[test]
-    fn test_try_new_zero_workers(){
+    fn test_try_new_zero_workers() {
         let rt = Runtime::try_new(0);
         assert!(matches!(rt, Err(RuntimeBuildError::InvalidWorkerCount)));
     }
 
     #[test]
-    fn test_try_new_valid_worker_count(){
+    fn test_try_new_valid_worker_count() {
         let rt = Runtime::try_new(4).unwrap();
         rt.shutdown().unwrap();
     }
 
     #[test]
-    fn test_runtime_thread_creation_failure(){
-        let mut counter=0;
-        let rt = Runtime::try_new_with_pool_factory(4, |_a,_s,_h|{
+    fn test_runtime_thread_creation_failure() {
+        let mut counter = 0;
+        let rt = Runtime::try_new_with_pool_factory(4, |_a, _s, _h| {
             counter += 1;
             Err(std::io::Error::other("Simulated pool creation failure"))
         });
 
         assert!(rt.is_err());
-    
+
         match rt {
             Err(RuntimeBuildError::ThreadCreationFailed(e)) => {
                 assert_eq!(e.kind(), std::io::ErrorKind::Other);
@@ -1428,6 +1504,6 @@ mod tests {
             _ => panic!("Expected ThreadCreationFailed"),
         };
 
-        assert_eq!(counter,1);
+        assert_eq!(counter, 1);
     }
 }

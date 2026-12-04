@@ -10,8 +10,8 @@
 /// Repeated wakes are coalesced; completion is terminal. `Queued` is a
 /// logical scheduling state, not proof that an entry is physically present
 /// in the ready queue at that instant.
-#[derive(Debug,PartialEq,Clone, Copy)]
-pub(crate) enum ScheduleState{
+#[derive(Debug, PartialEq, Clone, Copy)]
+pub(crate) enum ScheduleState {
     /// The future is stored and awaits a scheduling notification.
     Waiting,
     /// A poll is scheduled: its entry is being published, in the queue,
@@ -23,5 +23,5 @@ pub(crate) enum ScheduleState{
     Completed,
     /// A polling claim is active and at least one wake has been recorded.
     /// The worker must arrange another poll if this poll returns Pending.
-    Notified
+    Notified,
 }
