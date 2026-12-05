@@ -1,10 +1,28 @@
 use proc_macro::TokenStream;
 use proc_macro2::{Ident, Span};
 use quote::quote;
+use proc_macro_crate::{crate_name, FoundCrate};
 use syn::{ItemFn, Pat, Stmt, parse_macro_input, parse_quote};
 
 #[proc_macro_attribute]
 pub fn main(_attr: TokenStream,item: TokenStream)->TokenStream{
+    let crate_path = match crate_name("moxie") {
+        Ok(FoundCrate::Itself) => {
+            quote! { crate }
+        }
+        Ok(FoundCrate::Name(name)) => {
+            let ident = Ident::new(&name, Span::call_site());
+            quote! { ::#ident }
+        }
+        Err(e) => {
+            return syn::Error::new(
+                Span::call_site(),
+                e.to_string(),
+            )
+            .to_compile_error()
+            .into();
+        }
+    };
     let mut function = parse_macro_input!(item as ItemFn);
     if function.sig.asyncness.is_none(){
         return syn::Error::new(function.sig.ident.span(), "Function must be async").to_compile_error().into()
@@ -35,7 +53,7 @@ pub fn main(_attr: TokenStream,item: TokenStream)->TokenStream{
     let block = &function.block;
     let newblock = parse_quote!{
         {
-            let #runtime_ident = ::moxie::RuntimeBuilder::new().build().unwrap();
+            let #runtime_ident = #crate_path::RuntimeBuilder::new().build().unwrap();
             let #result=#runtime_ident.block_on(async move #block);
 
             #runtime_ident.shutdown().unwrap();

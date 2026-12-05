@@ -1,5 +1,5 @@
 [workspace]
-members=["moxie-macros"]
+members=["moxie-macros", "tests/fixtures/renamed_dependency"]
 resolver = "3"
 
 [package]
