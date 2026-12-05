@@ -1,4 +1,4 @@
-use std::{panic::catch_unwind, sync::{Arc, atomic::{AtomicBool, AtomicUsize, Ordering}}};
+use std::{cell::RefCell, future::poll_fn, os::linux::raw::stat, panic::catch_unwind, rc::Rc, sync::{Arc, Mutex, atomic::{AtomicBool, AtomicUsize, Ordering}, mpsc}, task::Waker, thread};
 
 use moxie::spawn;
 
@@ -199,4 +199,116 @@ fn test_main_macro_unused_argument_drop_context(){
     new10(probe);
 
     assert!(b.load(Ordering::Relaxed));
+}
+
+#[test]
+fn test_main_macro_self_waking_future(){
+    let r =new11();
+    assert_eq!(r,42)
+}
+
+#[moxie::main]
+async fn new11()->usize{
+    let counter=Arc::new(AtomicUsize::new(0));
+    let future = poll_fn(move|cx|{
+        if counter.load(Ordering::Relaxed)==1{
+            return std::task::Poll::Ready(42)
+        }
+        counter.fetch_add(1, Ordering::Relaxed);
+        cx.waker().wake_by_ref();
+        std::task::Poll::Pending
+    });
+
+    future.await
+}
+
+struct ExternalEvent {
+    ready: bool,
+    waker: Option<Waker>,
+}
+
+#[test]
+fn test_main_macro_external_wake(){
+    let x =new12();
+    assert_eq!(x,42)    
+}
+
+#[moxie::main]
+async fn new12()->usize{
+    let event = ExternalEvent{ready:false, waker:None};
+    let state = Arc::new(Mutex::new(event));
+    let clone=state.clone();
+
+    let (tx,rx) = mpsc::channel();
+    let future = poll_fn(move|cx|{
+        let mut s = clone.lock().unwrap();
+        if s.ready{
+            return std::task::Poll::Ready(42)
+        }
+        s.waker=Some(cx.waker().clone());
+        drop(s);
+        tx.send(()).unwrap();
+        std::task::Poll::Pending
+    });
+
+    let clone = state.clone();
+    let t=thread::spawn(move ||{
+        rx.recv().unwrap();
+        let mut s =clone.lock().unwrap();
+        s.ready=true;
+        let waker = s.waker.take().unwrap();
+        waker.wake();
+        drop(s);
+    });
+
+    let x=future.await;
+    t.join().unwrap();
+    x
+}
+
+#[test]
+fn test_main_macro_non_send_future(){
+    let x = new13();
+    assert_eq!(x,42)
+}
+
+#[moxie::main]
+async fn new13()->usize{
+    let n = Rc::new(RefCell::new(32_usize));
+    let counter=Arc::new(AtomicUsize::new(0));
+    let future = poll_fn(move|cx|{
+        if counter.load(Ordering::Relaxed)==1{
+            return std::task::Poll::Ready(())
+        }
+        counter.fetch_add(1, Ordering::Relaxed);
+        cx.waker().wake_by_ref();
+        std::task::Poll::Pending
+    });
+    future.await;
+    *n.borrow_mut()+=10;
+    let v = n.borrow();
+    *v
+}
+
+#[test]
+fn test_main_macro_borrowed_return_value(){
+    let s = String::from("Moxie");
+    let x = new14(&s);
+    assert_eq!(x,"Moxie");
+    assert!(std::ptr::eq(x, &*s));
+}
+
+#[moxie::main]
+async fn new14<'a>(value: &'a str) -> &'a str {
+    let counter=Arc::new(AtomicUsize::new(0));
+    let future = poll_fn(move|cx|{
+        if counter.load(Ordering::Relaxed)==1{
+            return std::task::Poll::Ready(42)
+        }
+        counter.fetch_add(1, Ordering::Relaxed);
+        cx.waker().wake_by_ref();
+        std::task::Poll::Pending
+    });
+    future.await;
+    value
 }
