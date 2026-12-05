@@ -1,4 +1,5 @@
 use proc_macro::TokenStream;
+use proc_macro2::{Ident, Span};
 use quote::quote;
 use syn::{ItemFn, parse_macro_input, parse_quote};
 
@@ -10,14 +11,16 @@ pub fn main(_attr: TokenStream,item: TokenStream)->TokenStream{
     }
     function.sig.asyncness=None;
     let block = &function.block;
+    let runtime_ident = Ident::new("rt", Span::mixed_site());
+    let result= Ident::new("result", Span::mixed_site());
     let newblock = parse_quote!{
         {
-            let rt = ::moxie::RuntimeBuilder::new().build().unwrap();
-            let result=rt.block_on(async #block);
+            let #runtime_ident = ::moxie::RuntimeBuilder::new().build().unwrap();
+            let #result=#runtime_ident.block_on(async move #block);
 
-            rt.shutdown().unwrap();
+            #runtime_ident.shutdown().unwrap();
 
-            result
+            #result
         }
     };
     function.block=newblock;

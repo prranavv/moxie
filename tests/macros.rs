@@ -1,4 +1,4 @@
-use std::{panic::catch_unwind, sync::{Arc, atomic::{AtomicUsize, Ordering}}};
+use std::{panic::catch_unwind, sync::{Arc, atomic::{AtomicBool, AtomicUsize, Ordering}}};
 
 use moxie::spawn;
 
@@ -136,4 +136,67 @@ async fn new7(counter: Arc<AtomicUsize>)->Result<usize,&'static str>{
     }
     let x=t3(false).await?;
     Ok(x)
+}
+
+#[test]
+fn test_main_macro_identifier_collision(){
+    let x = new8(32);
+    assert_eq!(x,42)
+}
+
+#[moxie::main]
+async fn new8(rt:usize)->usize{
+    rt+10
+}
+
+struct DropProbe{
+    dropped_in_runtime:Arc<AtomicBool>
+}
+
+impl Drop for DropProbe{
+    fn drop(&mut self) {
+        let x=spawn(async {});
+        match x{
+            Ok(())=>self.dropped_in_runtime.store(true, Ordering::Relaxed),
+            Err(_e)=>self.dropped_in_runtime.store(false, Ordering::Relaxed),
+        }
+    }
+}
+
+#[moxie::main]
+async fn new9(d: DropProbe){
+    std::hint::black_box(&d);
+}
+
+
+#[test]
+fn test_main_macro_argument_drop_context(){
+    let b = Arc::new(AtomicBool::new(false));
+
+    let probe = DropProbe {
+        dropped_in_runtime: b.clone(),
+    };
+
+    new9(probe);
+
+    assert!(b.load(Ordering::Relaxed));
+
+}   
+
+#[moxie::main]
+async fn new10(_probe: DropProbe) {
+    // Empty function body
+}
+
+#[test]
+fn test_main_macro_unused_argument_drop_context(){
+    let b = Arc::new(AtomicBool::new(false));
+
+    let probe = DropProbe {
+        dropped_in_runtime: b.clone(),
+    };
+
+    new10(probe);
+
+    assert!(b.load(Ordering::Relaxed));
 }
