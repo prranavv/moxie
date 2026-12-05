@@ -1,9 +1,14 @@
+[workspace]
+members=["moxie-macros"]
+resolver = "3"
+
 [package]
 name = "moxie"
 version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+moxie-macros = { path = "moxie-macros" }
 
 [dev-dependencies]
 static_assertions = "1.1.0"
