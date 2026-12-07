@@ -47,7 +47,7 @@ pub(crate) fn validate_common_signature(
 #[cfg(test)]
 mod tests{
     use syn::{ItemFn, parse_quote};
-    use crate::validate::validate_test_signature;
+    use crate::validate::{validate_common_signature, validate_test_signature};
 
 
     #[test]
@@ -100,31 +100,6 @@ mod tests{
     }
 
     #[test]
-    fn test_signature_with_unsafe(){
-        let function: ItemFn = parse_quote! {
-            async unsafe fn test_example() {}
-        };
-
-        let msg=validate_test_signature(&function).unwrap_err();
-        assert_eq!(msg.to_string(),"Test functions must not be unsafe");
-    }
-
-    #[test]
-    fn test_signature_with_unsafe_block(){
-        let function: ItemFn = parse_quote! {
-            async fn test_example() {
-                unsafe {
-                    let value = 42_usize;
-                    let ptr = &value as *const usize;
-                    assert_eq!(*ptr, 42);
-                }
-            }
-        };
-
-        validate_test_signature(&function).unwrap();
-    }
-
-    #[test]
     fn test_signature_with_result(){
         let function: ItemFn = parse_quote! {
             async fn test_example() -> Result<(), &'static str> {
@@ -133,5 +108,97 @@ mod tests{
         };
 
         validate_test_signature(&function).unwrap();
+    }
+
+    #[test]
+    fn test_valid_common_signature(){
+        let function: ItemFn = parse_quote!{
+            async fn test_example(){}
+        };
+
+        validate_common_signature(&function).unwrap();
+    }
+
+    #[test]
+    fn test_common_signature_sync_function(){
+        let function: ItemFn = parse_quote!{
+            fn test_example(){}
+        };
+
+        let e=validate_common_signature(&function).unwrap_err();
+        assert_eq!(e.to_string(),"Function must be async");
+    }
+
+    #[test]
+    fn test_common_signature_const_function(){
+        let function: ItemFn = parse_quote!{
+            const async fn test_example(){}
+        };
+
+        let e=validate_common_signature(&function).unwrap_err();
+        assert_eq!(e.to_string(),"Function must not be const");
+    }
+
+    #[test]
+    fn test_common_signature_unsafe_function(){
+        let function: ItemFn = parse_quote!{
+            async unsafe fn test_example(){}
+        };
+
+        let e=validate_common_signature(&function).unwrap_err();
+        assert_eq!(e.to_string(),"Function must not be unsafe");
+    }
+
+    #[test]
+    fn test_common_signature_unsafe_block(){
+        let function: ItemFn = parse_quote!{
+            async fn test_example() {
+                unsafe {
+                    let ptr = std::ptr::null::<u8>();
+                    let _ = ptr.read();
+                }
+            }
+        };
+        validate_common_signature(&function).unwrap();
+    }
+
+    #[test]
+    fn test_common_signature_explicit_abi(){
+        let function: ItemFn = parse_quote!{
+            async extern "C" fn test_example() {}
+        };
+
+        let e=validate_common_signature(&function).unwrap_err();
+        assert_eq!(e.to_string(),"Function must not declare an explicit ABI");
+    }
+
+    #[test]
+    fn test_common_signature_variadic(){
+        let function: ItemFn = parse_quote!{
+            async fn test_example(count: i32, ...) {}
+        };
+
+        let e=validate_common_signature(&function).unwrap_err();
+        assert_eq!(e.to_string(),"Function must not accept variadic arguments");
+    }
+
+    #[test]
+    fn test_common_signature_with_parameters(){
+        let function: ItemFn = parse_quote!{
+            async fn test_example(x: usize, y: String) {}
+        };
+
+        validate_common_signature(&function).unwrap();
+    }
+
+    #[test]
+    fn test_common_signature_generic_function(){
+        let function: ItemFn = parse_quote!{
+            async fn test_example<T: Clone>(value: T) -> T {
+                value.clone()
+            }
+        };
+
+        validate_common_signature(&function).unwrap();
     }
 }
