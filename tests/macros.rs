@@ -1,4 +1,4 @@
-use std::{cell::RefCell, future::poll_fn, os::linux::raw::stat, panic::catch_unwind, rc::Rc, sync::{Arc, Mutex, atomic::{AtomicBool, AtomicUsize, Ordering}, mpsc}, task::Waker, thread};
+use std::{cell::RefCell, collections::HashSet, future::poll_fn, panic::catch_unwind, rc::Rc, sync::{Arc, Barrier, Mutex, atomic::{AtomicBool, AtomicUsize, Ordering}, mpsc}, task::Waker, thread::{self, ThreadId}, time::Duration};
 
 use moxie::spawn;
 
@@ -311,4 +311,158 @@ async fn new14<'a>(value: &'a str) -> &'a str {
     });
     future.await;
     value
+}
+
+#[test]
+fn test_main_macro_configured_worker_threads(){
+    let t=new15();
+    let state = t.lock().unwrap();
+    assert!(state.len()==4)
+}
+
+#[moxie::main(worker_threads=4)]
+async fn new15()->Arc<Mutex<HashSet<ThreadId>>>{
+    let barrier = Arc::new(Barrier::new(4));
+    let thread_id: Arc<Mutex<HashSet<ThreadId>>> = Arc::new(Mutex::new(HashSet::new()));
+
+    for _ in 0..4{
+        let clone = thread_id.clone();
+        let clone_barrier = barrier.clone();
+        spawn(async move{
+            let mut state = clone.lock().unwrap();
+            let t_id=thread::current().id();
+            state.insert(t_id);
+            drop(state);
+            clone_barrier.wait();
+        }).unwrap();
+    }
+    thread_id
+}
+
+#[test]
+fn test_main_macro_worker_count_upper_bound(){
+    new16();
+}
+
+#[moxie::main(worker_threads = 4)]
+async fn new16(){
+    let (tx,rx)= mpsc::channel::<()>();
+    let (tx2,rx2)= mpsc::channel::<()>();
+    let (tx3,rx3)= mpsc::channel::<()>();
+    let (tx4,rx4)= mpsc::channel::<()>();
+    let (tx5,rx5)= mpsc::channel::<()>();
+
+    let clone_tx = tx.clone();
+    spawn(async move{
+        clone_tx.send(()).unwrap();
+        rx2.recv().unwrap();
+    }).unwrap();
+
+    let clone_tx = tx.clone();
+    spawn(async move{
+        clone_tx.send(()).unwrap();
+        rx3.recv().unwrap();
+    }).unwrap();
+
+    let clone_tx=tx.clone();
+    spawn(async move{
+        clone_tx.send(()).unwrap();
+        rx4.recv().unwrap();
+    }).unwrap();
+
+
+    let clone_tx=tx.clone();
+    spawn(async move{
+        clone_tx.send(()).unwrap();
+        rx5.recv().unwrap();
+    }).unwrap();
+
+    rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    rx.recv_timeout(Duration::from_secs(5)).unwrap();
+
+    let (fifth_tx, fifth_rx) = mpsc::channel::<()>();
+
+    spawn(async move {
+        fifth_tx.send(()).unwrap();
+    }).unwrap();
+
+    let early_result =
+    fifth_rx.recv_timeout(Duration::from_millis(200));
+
+    tx2.send(()).unwrap();
+    tx3.send(()).unwrap();
+    tx4.send(()).unwrap();
+    tx5.send(()).unwrap();
+
+    drop(tx2);
+    drop(tx3);
+    drop(tx4);
+    drop(tx5);
+
+    assert_eq!(
+        early_result,
+        Err(mpsc::RecvTimeoutError::Timeout)
+    );
+
+    assert_eq!(
+        fifth_rx.recv_timeout(Duration::from_secs(5)),
+        Ok(())
+    );
+}
+
+#[test]
+fn test_main_macro_single_worker_thread(){
+    let (thread_id,counter)=new17();
+    let state = thread_id.lock().unwrap();
+    assert_eq!(state.len(),1);
+    assert_eq!(counter.load(Ordering::Relaxed),100)
+}
+
+#[moxie::main(worker_threads=1)]
+async fn new17()->(Arc<Mutex<HashSet<ThreadId>>>,Arc<AtomicUsize>){
+    let thread_id: Arc<Mutex<HashSet<ThreadId>>> = Arc::new(Mutex::new(HashSet::new()));
+    let counter = Arc::new(AtomicUsize::new(0));
+    for _ in 0..100{
+        let c_counter = counter.clone();
+        let c = thread_id.clone();
+        spawn(async move{
+            let mut state = c.lock().unwrap();
+            state.insert(thread::current().id());
+            drop(state);
+            c_counter.fetch_add(1, Ordering::SeqCst);
+        }).unwrap();
+    };
+    (thread_id,counter)
+}
+
+#[test]
+fn test_main_macro_trailing_comma(){
+    let f = new18();
+    assert_eq!(f,42)
+}
+
+#[moxie::main(worker_threads = 2,)]
+async fn new18()->usize{
+    let future = async{42}.await;
+    future
+}
+
+#[test]
+fn test_main_macro_default_configuration(){
+    let x = new19();
+    assert_eq!(x.load(Ordering::Relaxed),100)
+}
+
+#[moxie::main()]
+async fn new19()->Arc<AtomicUsize>{
+    let counter = Arc::new(AtomicUsize::new(0));
+    for _ in 0..100{
+        let c_counter = counter.clone();
+        spawn(async move{
+            c_counter.fetch_add(1, Ordering::SeqCst);
+        }).unwrap();
+    };
+    counter
 }
