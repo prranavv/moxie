@@ -526,3 +526,174 @@ async fn test_async_macro_configured_workers(){
     let state = hashset.lock().unwrap();
     assert_eq!(state.len(),2)
 }
+
+#[moxie::test]
+#[should_panic]
+async fn test_async_macro_should_panic(){
+    let counter = Arc::new(AtomicUsize::new(0));
+    let clone_counter = counter.clone();
+    let future = poll_fn(|cx|{
+        if clone_counter.load(Ordering::Relaxed)==1{
+            return std::task::Poll::Ready(())
+        }
+        clone_counter.fetch_add(1, Ordering::Relaxed);
+        cx.waker().wake_by_ref();
+        std::task::Poll::Pending
+    });
+
+    future.await;
+    panic!()
+}
+
+#[moxie::test]
+#[should_panic(expected = "Intentional panic")]
+async fn test_async_macro_should_panic_expected() {
+    let counter = Arc::new(AtomicUsize::new(0));
+    let clone_counter = counter.clone();
+    let future = poll_fn(|cx|{
+        if clone_counter.load(Ordering::Relaxed)==1{
+            return std::task::Poll::Ready(())
+        }
+        clone_counter.fetch_add(1, Ordering::Relaxed);
+        cx.waker().wake_by_ref();
+        std::task::Poll::Pending
+    });
+
+    future.await;
+    panic!("Intentional panic")
+}
+
+#[moxie::test]
+#[ignore = "Testing ignore attribute preservation"]
+async fn test_async_macro_ignore() {
+    let future = async{42}.await;
+    assert_eq!(future,42);
+}
+
+#[moxie::test]
+#[cfg(all())]
+async fn test_async_macro_cfg_enabled() {
+    let future = async{42}.await;
+    assert_eq!(future,42);
+}
+
+#[moxie::test]
+#[cfg(any())]
+async fn test_async_macro_cfg_disabled() {
+    panic!("This test should not execute");
+}
+
+#[moxie::test]
+#[deny(unused_variables)]
+#[allow(unused_variables)]
+async fn test_async_macro_lint_preservation() {
+    let value = 10_usize;
+    let future = async{42}.await;
+    assert_eq!(future,42);
+}
+
+#[moxie::test]
+async fn test_async_macro_result_success()->Result<(), &'static str>{
+    let x = t3(true).await?;
+    assert_eq!(x,42);
+
+    let y=helper().await;
+    assert_eq!(y,42);
+    Ok(())
+}
+
+#[moxie::test]
+#[ignore = "Intentionally returns Err to verify test harness behaviour"]
+async fn test_async_macro_result_error() -> Result<(), &'static str> {
+    t3(false).await?;
+    Ok(())
+}
+
+#[moxie::test(worker_threads=2)]
+async fn test_async_macro_global_spawn(){
+    let counter = Arc::new(AtomicUsize::new(0));
+
+    let (tx,rx) = mpsc::channel();
+    for _ in 0..100{
+        let c = counter.clone();
+        let clone_tx = tx.clone();
+        spawn(async move{
+            c.fetch_add(1, Ordering::Relaxed);
+            clone_tx.send(()).unwrap();
+        }).unwrap();
+    }
+
+    for _ in 0..100{
+        rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    }
+
+    assert_eq!(counter.load(Ordering::Relaxed),100)
+}
+
+#[moxie::test]
+async fn test_async_macro_external_wake(){
+    let event = ExternalEvent {
+        ready: false,
+        waker: None,
+    };
+    let state = Arc::new(Mutex::new(event));
+    let clone = state.clone();
+
+    let (tx, rx) = mpsc::channel();
+    let future = poll_fn(move |cx| {
+        let mut s = clone.lock().unwrap();
+        if s.ready {
+            return std::task::Poll::Ready(42);
+        }
+        s.waker = Some(cx.waker().clone());
+        drop(s);
+        tx.send(()).unwrap();
+        std::task::Poll::Pending
+    });
+
+    let clone = state.clone();
+    let t = thread::spawn(move || {
+        rx.recv().unwrap();
+        let mut s = clone.lock().unwrap();
+        s.ready = true;
+        let waker = s.waker.take().unwrap();
+        drop(s);
+        waker.wake();
+    });
+
+    let x = future.await;
+    t.join().unwrap();
+    assert_eq!(x,42)
+}
+
+#[moxie::test]
+async fn test_async_macro_non_send_future(){
+    let n = Rc::new(RefCell::new(32_usize));
+    let counter = Arc::new(AtomicUsize::new(0));
+    let future = poll_fn(move |cx| {
+        if counter.load(Ordering::Relaxed) == 1 {
+            return std::task::Poll::Ready(());
+        }
+        counter.fetch_add(1, Ordering::Relaxed);
+        cx.waker().wake_by_ref();
+        std::task::Poll::Pending
+    });
+    future.await;
+    *n.borrow_mut() += 10;
+    let v = n.borrow();
+    assert_eq!(*v,42)
+}
+
+#[moxie::test]
+async fn test_async_macro_context_isolation(){
+    spawn(async{}).unwrap();
+
+    let t =thread::spawn(||{
+        spawn(async{})
+    });
+
+    let r=t.join().unwrap();
+    assert_eq!(r,Err(moxie::SpawnError::NoRuntimeContext));
+
+    spawn(async{}).unwrap();
+}
