@@ -76,9 +76,9 @@ mod task;
 mod waker;
 mod worker;
 
+pub use moxie_macros::main;
 pub use runtime::builder::RuntimeBuilder;
 pub use runtime::error::{RuntimeBuildError, SpawnError};
 pub use runtime::handle::RuntimeHandle;
 pub use runtime::runtime::Runtime;
 pub use runtime::spawn::spawn;
-pub use moxie_macros::main;
