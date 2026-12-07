@@ -10,9 +10,36 @@ pub(crate) fn validate_test_signature(
     if !function.sig.generics.params.is_empty(){
         return Err(syn::Error::new(function.sig.generics.params.span(), "Test functions must not have generic parameters"))
     }
+    Ok(())
+}
 
-    if let Safety::Unsafe(token)=function.sig.safety{
-        return Err(syn::Error::new(token.span(), "Test functions must not be unsafe"))
+pub(crate) fn validate_common_signature(
+    function: &ItemFn,
+) -> syn::Result<()> {
+    if function.sig.asyncness.is_none() {
+        return Err(syn::Error::new(
+            function.sig.ident.span(),
+            "Function must be async",
+        ));
+    }
+
+    if let Some(token)=function.sig.constness{
+        return Err(syn::Error::new(
+            token.span(),
+            "Function must not be const",
+        ));
+    }
+
+    if let Safety::Unsafe(token)=&function.sig.safety{
+        return Err(syn::Error::new(token.span(), "Function must not be unsafe"))
+    }
+
+    if let Some(token)=&function.sig.abi{
+        return Err(syn::Error::new(token.extern_token.span(), "Function must not declare an explicit ABI"))
+    }
+
+    if let Some(token) = &function.sig.variadic{
+        return Err(syn::Error::new(token.dots.span(), "Function must not accept variadic arguments"))
     }
     Ok(())
 }
