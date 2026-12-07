@@ -490,3 +490,39 @@ async fn new19() -> Arc<AtomicUsize> {
     }
     counter
 }
+
+#[moxie::test]
+async fn test_async_macro_basic(){
+    let value = async { 42 }.await;
+    assert_eq!(value, 42);
+}
+
+#[moxie::test(worker_threads=2)]
+async fn test_async_macro_configured_workers(){
+    let hashset: Arc<Mutex<HashSet<ThreadId>>> = Arc::new(Mutex::new(HashSet::new()));
+    let barrier = Arc::new(Barrier::new(3));
+    let clone= hashset.clone();
+    let clone_barrier = barrier.clone();
+    spawn(async move{
+        let t = thread::current().id();
+        let mut state = clone.lock().unwrap();
+        state.insert(t);
+        drop(state);
+        clone_barrier.wait();
+    }).unwrap();
+
+    let clone_barrier = barrier.clone();
+    let clone= hashset.clone();
+    spawn(async move{
+        let t = thread::current().id();
+        let mut state = clone.lock().unwrap();
+        state.insert(t);
+        drop(state);
+        clone_barrier.wait();
+    }).unwrap();
+
+    barrier.wait();
+
+    let state = hashset.lock().unwrap();
+    assert_eq!(state.len(),2)
+}
