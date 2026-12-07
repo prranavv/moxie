@@ -1,3 +1,6 @@
+mod config;
+use config::MacroConfig;
+
 use proc_macro::TokenStream;
 use proc_macro2::{Ident, Span};
 use quote::quote;
@@ -5,7 +8,7 @@ use proc_macro_crate::{crate_name, FoundCrate};
 use syn::{ItemFn, Pat, Stmt, parse_macro_input, parse_quote};
 
 #[proc_macro_attribute]
-pub fn main(_attr: TokenStream,item: TokenStream)->TokenStream{
+pub fn main(attr: TokenStream,item: TokenStream)->TokenStream{    
     let crate_path = match crate_name("moxie") {
         Ok(FoundCrate::Itself) => {
             quote! { crate }
@@ -23,6 +26,16 @@ pub fn main(_attr: TokenStream,item: TokenStream)->TokenStream{
             .into();
         }
     };
+    let config = parse_macro_input!(attr as MacroConfig);
+    let worker_threads_tokens = match config.worker_threads{
+        Some(x)=>{
+            quote! { .worker_threads(#x)}
+        },
+        None=>{
+            quote! {}
+        }
+    };
+
     let mut function = parse_macro_input!(item as ItemFn);
     if function.sig.asyncness.is_none(){
         return syn::Error::new(function.sig.ident.span(), "Function must be async").to_compile_error().into()
@@ -53,7 +66,7 @@ pub fn main(_attr: TokenStream,item: TokenStream)->TokenStream{
     let block = &function.block;
     let newblock = parse_quote!{
         {
-            let #runtime_ident = #crate_path::RuntimeBuilder::new().build().unwrap();
+            let #runtime_ident = #crate_path::RuntimeBuilder::new()#worker_threads_tokens.build().unwrap();
             let #result=#runtime_ident.block_on(async move #block);
 
             #runtime_ident.shutdown().unwrap();
