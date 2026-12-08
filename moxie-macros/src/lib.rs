@@ -2,13 +2,12 @@ mod config;
 mod expand;
 mod validate;
 use config::MacroConfig;
-use validate::{validate_test_signature,validate_test_attributes};
 use expand::expand;
+use validate::{validate_test_attributes, validate_test_signature};
 
 use proc_macro::TokenStream;
 use quote::quote;
-use syn::{ItemFn,parse_macro_input, parse_quote};
-
+use syn::{ItemFn, parse_macro_input, parse_quote};
 
 #[proc_macro_attribute]
 pub fn main(attr: TokenStream, item: TokenStream) -> TokenStream {
@@ -24,15 +23,15 @@ pub fn main(attr: TokenStream, item: TokenStream) -> TokenStream {
 }
 
 #[proc_macro_attribute]
-pub fn test(attr: TokenStream, item: TokenStream) -> TokenStream{
+pub fn test(attr: TokenStream, item: TokenStream) -> TokenStream {
     let config = parse_macro_input!(attr as MacroConfig);
     let function = parse_macro_input!(item as ItemFn);
     let validate = validate_test_signature(&function);
-    if let Err(err)=validate{
+    if let Err(err) = validate {
         return err.into_compile_error().into();
     }
     let validate = validate_test_attributes(&function);
-    if let Err(err)=validate{
+    if let Err(err) = validate {
         return err.into_compile_error().into();
     }
     let function = expand(config, function);

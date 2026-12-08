@@ -492,49 +492,51 @@ async fn new19() -> Arc<AtomicUsize> {
 }
 
 #[moxie::test]
-async fn test_async_macro_basic(){
+async fn test_async_macro_basic() {
     let value = async { 42 }.await;
     assert_eq!(value, 42);
 }
 
-#[moxie::test(worker_threads=2)]
-async fn test_async_macro_configured_workers(){
+#[moxie::test(worker_threads = 2)]
+async fn test_async_macro_configured_workers() {
     let hashset: Arc<Mutex<HashSet<ThreadId>>> = Arc::new(Mutex::new(HashSet::new()));
     let barrier = Arc::new(Barrier::new(3));
-    let clone= hashset.clone();
+    let clone = hashset.clone();
     let clone_barrier = barrier.clone();
-    spawn(async move{
+    spawn(async move {
         let t = thread::current().id();
         let mut state = clone.lock().unwrap();
         state.insert(t);
         drop(state);
         clone_barrier.wait();
-    }).unwrap();
+    })
+    .unwrap();
 
     let clone_barrier = barrier.clone();
-    let clone= hashset.clone();
-    spawn(async move{
+    let clone = hashset.clone();
+    spawn(async move {
         let t = thread::current().id();
         let mut state = clone.lock().unwrap();
         state.insert(t);
         drop(state);
         clone_barrier.wait();
-    }).unwrap();
+    })
+    .unwrap();
 
     barrier.wait();
 
     let state = hashset.lock().unwrap();
-    assert_eq!(state.len(),2)
+    assert_eq!(state.len(), 2)
 }
 
 #[moxie::test]
 #[should_panic]
-async fn test_async_macro_should_panic(){
+async fn test_async_macro_should_panic() {
     let counter = Arc::new(AtomicUsize::new(0));
     let clone_counter = counter.clone();
-    let future = poll_fn(|cx|{
-        if clone_counter.load(Ordering::Relaxed)==1{
-            return std::task::Poll::Ready(())
+    let future = poll_fn(|cx| {
+        if clone_counter.load(Ordering::Relaxed) == 1 {
+            return std::task::Poll::Ready(());
         }
         clone_counter.fetch_add(1, Ordering::Relaxed);
         cx.waker().wake_by_ref();
@@ -550,9 +552,9 @@ async fn test_async_macro_should_panic(){
 async fn test_async_macro_should_panic_expected() {
     let counter = Arc::new(AtomicUsize::new(0));
     let clone_counter = counter.clone();
-    let future = poll_fn(|cx|{
-        if clone_counter.load(Ordering::Relaxed)==1{
-            return std::task::Poll::Ready(())
+    let future = poll_fn(|cx| {
+        if clone_counter.load(Ordering::Relaxed) == 1 {
+            return std::task::Poll::Ready(());
         }
         clone_counter.fetch_add(1, Ordering::Relaxed);
         cx.waker().wake_by_ref();
@@ -566,15 +568,15 @@ async fn test_async_macro_should_panic_expected() {
 #[moxie::test]
 #[ignore = "Testing ignore attribute preservation"]
 async fn test_async_macro_ignore() {
-    let future = async{42}.await;
-    assert_eq!(future,42);
+    let future = async { 42 }.await;
+    assert_eq!(future, 42);
 }
 
 #[moxie::test]
 #[cfg(all())]
 async fn test_async_macro_cfg_enabled() {
-    let future = async{42}.await;
-    assert_eq!(future,42);
+    let future = async { 42 }.await;
+    assert_eq!(future, 42);
 }
 
 #[moxie::test]
@@ -588,17 +590,17 @@ async fn test_async_macro_cfg_disabled() {
 #[allow(unused_variables)]
 async fn test_async_macro_lint_preservation() {
     let value = 10_usize;
-    let future = async{42}.await;
-    assert_eq!(future,42);
+    let future = async { 42 }.await;
+    assert_eq!(future, 42);
 }
 
 #[moxie::test]
-async fn test_async_macro_result_success()->Result<(), &'static str>{
+async fn test_async_macro_result_success() -> Result<(), &'static str> {
     let x = t3(true).await?;
-    assert_eq!(x,42);
+    assert_eq!(x, 42);
 
-    let y=helper().await;
-    assert_eq!(y,42);
+    let y = helper().await;
+    assert_eq!(y, 42);
     Ok(())
 }
 
@@ -609,29 +611,30 @@ async fn test_async_macro_result_error() -> Result<(), &'static str> {
     Ok(())
 }
 
-#[moxie::test(worker_threads=2)]
-async fn test_async_macro_global_spawn(){
+#[moxie::test(worker_threads = 2)]
+async fn test_async_macro_global_spawn() {
     let counter = Arc::new(AtomicUsize::new(0));
 
-    let (tx,rx) = mpsc::channel();
-    for _ in 0..100{
+    let (tx, rx) = mpsc::channel();
+    for _ in 0..100 {
         let c = counter.clone();
         let clone_tx = tx.clone();
-        spawn(async move{
+        spawn(async move {
             c.fetch_add(1, Ordering::Relaxed);
             clone_tx.send(()).unwrap();
-        }).unwrap();
+        })
+        .unwrap();
     }
 
-    for _ in 0..100{
+    for _ in 0..100 {
         rx.recv_timeout(Duration::from_secs(5)).unwrap();
     }
 
-    assert_eq!(counter.load(Ordering::Relaxed),100)
+    assert_eq!(counter.load(Ordering::Relaxed), 100)
 }
 
 #[moxie::test]
-async fn test_async_macro_external_wake(){
+async fn test_async_macro_external_wake() {
     let event = ExternalEvent {
         ready: false,
         waker: None,
@@ -663,11 +666,11 @@ async fn test_async_macro_external_wake(){
 
     let x = future.await;
     t.join().unwrap();
-    assert_eq!(x,42)
+    assert_eq!(x, 42)
 }
 
 #[moxie::test]
-async fn test_async_macro_non_send_future(){
+async fn test_async_macro_non_send_future() {
     let n = Rc::new(RefCell::new(32_usize));
     let counter = Arc::new(AtomicUsize::new(0));
     let future = poll_fn(move |cx| {
@@ -681,19 +684,17 @@ async fn test_async_macro_non_send_future(){
     future.await;
     *n.borrow_mut() += 10;
     let v = n.borrow();
-    assert_eq!(*v,42)
+    assert_eq!(*v, 42)
 }
 
 #[moxie::test]
-async fn test_async_macro_context_isolation(){
-    spawn(async{}).unwrap();
+async fn test_async_macro_context_isolation() {
+    spawn(async {}).unwrap();
 
-    let t =thread::spawn(||{
-        spawn(async{})
-    });
+    let t = thread::spawn(|| spawn(async {}));
 
-    let r=t.join().unwrap();
-    assert_eq!(r,Err(moxie::SpawnError::NoRuntimeContext));
+    let r = t.join().unwrap();
+    assert_eq!(r, Err(moxie::SpawnError::NoRuntimeContext));
 
-    spawn(async{}).unwrap();
+    spawn(async {}).unwrap();
 }

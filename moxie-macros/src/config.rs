@@ -24,8 +24,8 @@ impl Parse for MacroConfig {
             }
             let _punct = input.parse::<Token![=]>()?;
             let literal: LitInt = input.parse()?;
-            let suffix=literal.suffix();
-            if !suffix.is_empty() && suffix != "usize"{
+            let suffix = literal.suffix();
+            if !suffix.is_empty() && suffix != "usize" {
                 return Err(syn::Error::new(
                     literal.span(),
                     "worker_threads must be an unsuffixed integer or a usize literal",
@@ -154,56 +154,73 @@ mod tests {
     }
 
     #[test]
-    fn test_worker_threads_usize_suffix(){
+    fn test_worker_threads_usize_suffix() {
         let config: MacroConfig = syn::parse_str("worker_threads=4usize").unwrap();
         assert_eq!(config.worker_threads, Some(4))
     }
 
     #[test]
-    fn test_worker_threads_u8_suffix(){
-        let config:Result<MacroConfig, syn::Error>  = syn::parse_str("worker_threads=4u8");
-        let err=config.err().unwrap();
-        assert_eq!(err.to_string(),"worker_threads must be an unsuffixed integer or a usize literal")
+    fn test_worker_threads_u8_suffix() {
+        let config: Result<MacroConfig, syn::Error> = syn::parse_str("worker_threads=4u8");
+        let err = config.err().unwrap();
+        assert_eq!(
+            err.to_string(),
+            "worker_threads must be an unsuffixed integer or a usize literal"
+        )
     }
 
     #[test]
-    fn test_worker_threads_i32_suffix(){
-        let config:Result<MacroConfig, syn::Error>  = syn::parse_str("worker_threads=4i32");
-        let err=config.err().unwrap();
-        assert_eq!(err.to_string(),"worker_threads must be an unsuffixed integer or a usize literal")
+    fn test_worker_threads_i32_suffix() {
+        let config: Result<MacroConfig, syn::Error> = syn::parse_str("worker_threads=4i32");
+        let err = config.err().unwrap();
+        assert_eq!(
+            err.to_string(),
+            "worker_threads must be an unsuffixed integer or a usize literal"
+        )
     }
 
     #[test]
-    fn test_worker_threads_invalid_suffix(){
-        let config:Result<MacroConfig, syn::Error>  = syn::parse_str("worker_threads=4invalid");
-        let err=config.err().unwrap();
-        assert_eq!(err.to_string(),"worker_threads must be an unsuffixed integer or a usize literal")
+    fn test_worker_threads_invalid_suffix() {
+        let config: Result<MacroConfig, syn::Error> = syn::parse_str("worker_threads=4invalid");
+        let err = config.err().unwrap();
+        assert_eq!(
+            err.to_string(),
+            "worker_threads must be an unsuffixed integer or a usize literal"
+        )
     }
 
     #[test]
-    fn test_worker_threads_partial_suffix(){
-        let config:Result<MacroConfig, syn::Error>  = syn::parse_str("worker_threads=4invalidusize");
-        let err=config.err().unwrap();
-        assert_eq!(err.to_string(),"worker_threads must be an unsuffixed integer or a usize literal")
+    fn test_worker_threads_partial_suffix() {
+        let config: Result<MacroConfig, syn::Error> =
+            syn::parse_str("worker_threads=4invalidusize");
+        let err = config.err().unwrap();
+        assert_eq!(
+            err.to_string(),
+            "worker_threads must be an unsuffixed integer or a usize literal"
+        )
     }
 
     #[test]
-    fn test_worker_threads_integer_separator(){
+    fn test_worker_threads_integer_separator() {
         let config: MacroConfig = syn::parse_str("worker_threads=1_000").unwrap();
         assert_eq!(config.worker_threads, Some(1000))
     }
 
     #[test]
-    fn test_worker_threads_zero_usize_suffix(){
-        let config:Result<MacroConfig, syn::Error>  = syn::parse_str("worker_threads=0usize");
-        let err=config.err().unwrap();
-        assert_eq!(err.to_string(),"worker_threads must be greater than zero")
+    fn test_worker_threads_zero_usize_suffix() {
+        let config: Result<MacroConfig, syn::Error> = syn::parse_str("worker_threads=0usize");
+        let err = config.err().unwrap();
+        assert_eq!(err.to_string(), "worker_threads must be greater than zero")
     }
 
     #[test]
-    fn test_worker_threads_duplicate_invalid_value(){
-        let config:Result<MacroConfig, syn::Error>  = syn::parse_str("worker_threads = 4, worker_threads = \"invalid\"");
-        let err=config.err().unwrap();
-        assert_eq!(err.to_string(),"Duplicate configuration option: worker_threads")
+    fn test_worker_threads_duplicate_invalid_value() {
+        let config: Result<MacroConfig, syn::Error> =
+            syn::parse_str("worker_threads = 4, worker_threads = \"invalid\"");
+        let err = config.err().unwrap();
+        assert_eq!(
+            err.to_string(),
+            "Duplicate configuration option: worker_threads"
+        )
     }
 }

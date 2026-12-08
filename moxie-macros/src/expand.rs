@@ -3,7 +3,10 @@ use proc_macro2::Span;
 use quote::quote;
 use syn::{Ident, ItemFn, Pat, Stmt, parse_quote};
 
-use crate::{MacroConfig, validate::{validate_common_signature, validate_parameter_patterns}};
+use crate::{
+    MacroConfig,
+    validate::{validate_common_signature, validate_parameter_patterns},
+};
 
 pub(crate) fn expand(config: MacroConfig, mut function: ItemFn) -> syn::Result<ItemFn> {
     validate_common_signature(&function)?;
