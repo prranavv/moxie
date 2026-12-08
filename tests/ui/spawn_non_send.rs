@@ -1,4 +1,4 @@
-use moxie::Runtime;
+use moxie_runtime::Runtime;
 use std::rc::Rc;
 
 fn main(){

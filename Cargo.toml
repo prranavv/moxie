@@ -1,15 +1,23 @@
 [workspace]
-members=["moxie-macros"]
-exclude = ["tests/fixtures/renamed_dependency","tests/fixtures/result_error"]
+members = ["moxie-macros"]
+exclude = [
+    "tests/fixtures/renamed_dependency",
+    "tests/fixtures/result_error",
+]
 resolver = "3"
 
 [package]
-name = "moxie"
+name = "moxie-runtime"
 version = "0.1.0"
 edition = "2024"
+description = "A multithreaded asynchronous runtime built from scratch in Rust."
+license = "MIT"
+readme = "README.md"
+keywords = ["async", "runtime", "executor", "concurrency"]
+categories = ["asynchronous", "concurrency"]
 
 [dependencies]
-moxie-macros = { path = "moxie-macros" }
+moxie-macros = { package = "moxie-runtime-macros", path = "moxie-macros", version = "0.1.0" }
 
 [dev-dependencies]
 static_assertions = "1.1.0"

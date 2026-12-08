@@ -1,4 +1,4 @@
-#[moxie::main]
+#[moxie_runtime::main]
 async fn example(rt: usize, result: usize) -> usize{
     rt+result
 }

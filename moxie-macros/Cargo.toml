@@ -1,7 +1,11 @@
 [package]
-name = "moxie-macros"
+name = "moxie-runtime-macros"
 version = "0.1.0"
 edition = "2024"
+description = "Procedural macros for the Moxie asynchronous runtime."
+license = "MIT"
+keywords = ["async", "runtime", "macros"]
+categories = ["asynchronous"]
 
 [lib]
 proc-macro = true
@@ -13,4 +17,4 @@ quote = "1.0.47"
 syn = { version = "3.0.10", features = ["full"] }
 
 [dev-dependencies]
-moxie = { path = ".." }
+moxie = { package = "moxie-runtime", path = ".." }

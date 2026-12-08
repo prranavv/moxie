@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use moxie::{Runtime, SpawnError};
+use moxie_runtime::{Runtime, SpawnError};
 
 #[test]
 fn test_public_shutdown_idle_runtime() {

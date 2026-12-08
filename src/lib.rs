@@ -150,7 +150,7 @@
 //! (including mutable bindings), generics and borrowed return values, but not
 //! destructuring parameter patterns, `ref` bindings, `@` bindings or receivers.
 
-extern crate self as moxie;
+extern crate self as moxie_runtime;
 
 mod executor;
 mod runtime;

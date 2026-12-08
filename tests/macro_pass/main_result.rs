@@ -5,7 +5,7 @@ async fn helper(success: bool) -> Result<usize, &'static str>{
     Err("Failed")
 }
 
-#[moxie::main]
+#[moxie_runtime::main]
 async fn example(success: bool) -> Result<usize, &'static str>{
     let value=helper(success).await?;
     Ok(value)

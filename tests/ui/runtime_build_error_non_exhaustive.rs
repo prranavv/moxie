@@ -1,4 +1,4 @@
-use moxie::RuntimeBuildError;
+use moxie_runtime::RuntimeBuildError;
 
 fn accept(e: RuntimeBuildError){
     match e{

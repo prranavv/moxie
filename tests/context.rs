@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use moxie::{Runtime, SpawnError, spawn};
+use moxie_runtime::{Runtime, SpawnError, spawn};
 
 #[test]
 fn test_global_spawn_without_context() {

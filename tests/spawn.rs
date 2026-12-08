@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 
-use moxie::Runtime;
+use moxie_runtime::Runtime;
 
 #[test]
 fn test_public_spawn_single_task() {

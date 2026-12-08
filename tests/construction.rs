@@ -1,4 +1,4 @@
-use moxie::{Runtime, RuntimeBuildError, RuntimeBuilder};
+use moxie_runtime::{Runtime, RuntimeBuildError, RuntimeBuilder};
 
 #[test]
 fn test_public_runtime_construction() {

@@ -1,4 +1,4 @@
-#[moxie::main(worker_threads=-4)]
+#[moxie_runtime::main(worker_threads=-4)]
 async fn example(){}
 
 fn main() {}

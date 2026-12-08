@@ -11,9 +11,9 @@ use crate::{
 pub(crate) fn expand(config: MacroConfig, mut function: ItemFn) -> syn::Result<ItemFn> {
     validate_common_signature(&function)?;
     validate_parameter_patterns(&function)?;
-    let crate_path = match crate_name("moxie") {
+    let crate_path = match crate_name("moxie-runtime") {
         Ok(FoundCrate::Itself) => {
-            quote! { ::moxie }
+            quote! { ::moxie_runtime }
         }
         Ok(FoundCrate::Name(name)) => {
             let ident = Ident::new(&name, Span::call_site());

@@ -1,4 +1,4 @@
-#[moxie::main(worker_threads=2)]
+#[moxie_runtime::main(worker_threads=2)]
 async fn example<T: Clone>(value: T) -> T{
     value.clone()
 }

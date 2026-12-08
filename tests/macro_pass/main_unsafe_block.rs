@@ -1,4 +1,4 @@
-#[moxie::main]
+#[moxie_runtime::main]
 async fn main(){
     let x=42;
     let y =&raw const x;

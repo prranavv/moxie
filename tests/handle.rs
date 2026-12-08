@@ -3,7 +3,7 @@ use std::{
     thread,
 };
 
-use moxie::{Runtime, RuntimeHandle};
+use moxie_runtime::{Runtime, RuntimeHandle};
 
 #[test]
 fn test_public_handle_spawn() {
@@ -82,7 +82,7 @@ fn test_public_handle_after_shutdown() {
     rt.shutdown().unwrap();
 
     let x = handle.spawn(async {});
-    assert_eq!(x, Err(moxie::SpawnError::RuntimeNotRunning))
+    assert_eq!(x, Err(moxie_runtime::SpawnError::RuntimeNotRunning))
 }
 
 #[test]
@@ -92,7 +92,7 @@ fn test_public_handle_after_runtime_drop() {
     drop(rt);
 
     let x = handle.spawn(async {});
-    assert_eq!(x, Err(moxie::SpawnError::RuntimeNotRunning))
+    assert_eq!(x, Err(moxie_runtime::SpawnError::RuntimeNotRunning))
 }
 
 fn assert_handle_bounds<T: Send + Sync + Clone + 'static>() {}

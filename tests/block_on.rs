@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 
-use moxie::{Runtime, SpawnError, spawn};
+use moxie_runtime::{Runtime, SpawnError, spawn};
 
 #[test]
 fn test_public_block_on_return_value() {

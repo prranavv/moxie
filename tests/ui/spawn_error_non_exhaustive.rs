@@ -1,4 +1,4 @@
-use moxie::SpawnError;
+use moxie_runtime::SpawnError;
 
 fn accept(e: SpawnError){
     match e{

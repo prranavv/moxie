@@ -1,4 +1,4 @@
-#[moxie::main]
+#[moxie_runtime::main]
 async fn example(mut value: String) -> String{
     value.push_str(" World");
     value

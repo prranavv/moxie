@@ -1,4 +1,4 @@
-#[moxie::test]
+#[moxie_runtime::test]
 #[test]
 fn example() {}
 
