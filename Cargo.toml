@@ -3,7 +3,6 @@ members = ["moxie-macros"]
 exclude = [
     "tests/fixtures/renamed_dependency",
     "tests/fixtures/result_error",
-    "tests/macro_fixtures.rs"
 ]
 resolver = "3"
 
@@ -18,6 +17,7 @@ documentation = "https://docs.rs/moxie-runtime"
 readme = "README.md"
 keywords = ["async", "runtime", "executor", "concurrency"]
 categories = ["asynchronous", "concurrency"]
+exclude = ["tests/macro_fixtures.rs"]
 
 [dependencies]
 moxie-macros = { package = "moxie-runtime-macros", path = "moxie-macros", version = "0.1.0" }
