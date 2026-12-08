@@ -1,5 +1,5 @@
 error: Unknown configuration option; expected worker_threads
- --> tests/macro_ui/config_unknown_option.rs:1:15
+ --> tests/macro_ui/config_unknown_option.rs:1:23
   |
-1 | #[moxie::main(threads = 4)]
-  |               ^^^^^^^
+1 | #[moxie_runtime::main(threads = 4)]
+  |                       ^^^^^^^

@@ -1,7 +1,7 @@
 error: unexpected end of input, expected integer literal
  --> tests/macro_ui/config_missing_value.rs:1:1
   |
-1 | #[moxie::main(worker_threads=)]
-  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+1 | #[moxie_runtime::main(worker_threads=)]
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   |
-  = note: this error originates in the attribute macro `moxie::main` (in Nightly builds, run with -Z macro-backtrace for more info)
+  = note: this error originates in the attribute macro `moxie_runtime::main` (in Nightly builds, run with -Z macro-backtrace for more info)

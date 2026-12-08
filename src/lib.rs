@@ -26,7 +26,7 @@
 //! - Blocking execution of futures with `block_on`.
 //! - Graceful shutdown.
 //! - Fallible runtime construction.
-//! - `#[moxie::main]` and `#[moxie::test]` procedural macros.
+//! - `#[moxie_runtime::main]` and `#[moxie_runtime::test]` procedural macros.
 //!
 //! ## Quick start
 //!
@@ -93,12 +93,12 @@
 //!
 //! ### Writing asynchronous tests
 //!
-//! Use `#[moxie::test]` in a Rust test module or integration test file.
+//! Use `#[moxie_runtime::test]` in a Rust test module or integration test file.
 //! The macro generates a synchronous test function that runs the asynchronous
 //! body using a Moxie runtime. No additional `#[test]` attribute is needed.
 //!
 //! ```rust,no_run
-//! #[moxie::test(worker_threads = 2)]
+//! #[moxie_runtime::test(worker_threads = 2)]
 //! async fn async_test() {
 //!     let result = async { 42 }.await;
 //!     assert_eq!(result, 42);

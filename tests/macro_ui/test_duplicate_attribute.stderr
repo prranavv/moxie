@@ -1,4 +1,4 @@
-error: The test attribute is automatically added by #[moxie::test]
+error: The test attribute is automatically added by #[moxie_runtime::test]
  --> tests/macro_ui/test_duplicate_attribute.rs:2:3
   |
 2 | #[test]

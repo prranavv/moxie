@@ -1,8 +1,8 @@
 error[E0603]: module `scheduler` is private
- --> tests/ui/private_module.rs:1:12
+ --> tests/ui/private_module.rs:1:20
   |
-1 | use moxie::scheduler;
-  |            ^^^^^^^^^ private module
+1 | use moxie_runtime::scheduler;
+  |                    ^^^^^^^^^ private module
   |
 note: the module `scheduler` is defined here
  --> src/lib.rs

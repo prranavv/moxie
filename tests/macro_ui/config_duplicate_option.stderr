@@ -1,5 +1,5 @@
 error: Duplicate configuration option: worker_threads
- --> tests/macro_ui/config_duplicate_option.rs:1:35
+ --> tests/macro_ui/config_duplicate_option.rs:1:43
   |
-1 | #[moxie::main(worker_threads = 2, worker_threads = 4)]
-  |                                   ^^^^^^^^^^^^^^
+1 | #[moxie_runtime::main(worker_threads = 2, worker_threads = 4)]
+  |                                           ^^^^^^^^^^^^^^

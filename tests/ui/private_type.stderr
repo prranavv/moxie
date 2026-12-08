@@ -1,13 +1,13 @@
-error[E0432]: unresolved import `moxie::Scheduler`
+error[E0432]: unresolved import `moxie_runtime::Scheduler`
  --> tests/ui/private_type.rs:1:5
   |
-1 | use moxie::Scheduler;
-  |     ^^^^^^^---------
-  |            |
-  |            no `Scheduler` in the root
+1 | use moxie_runtime::Scheduler;
+  |     ^^^^^^^^^^^^^^^---------
+  |                    |
+  |                    no `Scheduler` in the root
   |
 help: a similar name exists in the module (notice the capitalization)
   |
-1 - use moxie::Scheduler;
-1 + use moxie::scheduler;
+1 - use moxie_runtime::Scheduler;
+1 + use moxie_runtime::scheduler;
   |

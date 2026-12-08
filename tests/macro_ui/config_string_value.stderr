@@ -1,5 +1,5 @@
 error: expected integer literal
- --> tests/macro_ui/config_string_value.rs:1:30
+ --> tests/macro_ui/config_string_value.rs:1:38
   |
-1 | #[moxie::main(worker_threads="4")]
-  |                              ^^^
+1 | #[moxie_runtime::main(worker_threads="4")]
+  |                                      ^^^

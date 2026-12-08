@@ -143,7 +143,7 @@ pub fn main(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// Define a basic asynchronous test in a Cargo test target:
 ///
 /// ```no_run
-/// #[moxie::test]
+/// #[moxie_runtime::test]
 /// async fn test_basic() {
 ///     let value = async { 42 }.await;
 ///     assert_eq!(value, 42);
@@ -159,7 +159,7 @@ pub fn main(attr: TokenStream, item: TokenStream) -> TokenStream {
 ///     Ok(42)
 /// }
 ///
-/// #[moxie::test(worker_threads = 2)]
+/// #[moxie_runtime::test(worker_threads = 2)]
 /// async fn test_result() -> Result<(), &'static str> {
 ///     let value = calculate().await?;
 ///     assert_eq!(value, 42);
@@ -172,7 +172,7 @@ pub fn main(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// Preserve standard test attributes:
 ///
 /// ```no_run
-/// #[moxie::test]
+/// #[moxie_runtime::test]
 /// #[should_panic(expected = "expected failure")]
 /// async fn test_panic() {
 ///     panic!("expected failure");

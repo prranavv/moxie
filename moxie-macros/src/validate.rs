@@ -94,7 +94,7 @@ pub(crate) fn validate_test_attributes(function: &ItemFn) -> syn::Result<()> {
         if path.is_ident("test") {
             return Err(syn::Error::new(
                 path.span(),
-                "The test attribute is automatically added by #[moxie::test]",
+                "The test attribute is automatically added by #[moxie_runtime::test]",
             ));
         }
         if path.segments.len() == 4 {
@@ -107,7 +107,7 @@ pub(crate) fn validate_test_attributes(function: &ItemFn) -> syn::Result<()> {
             {
                 return Err(syn::Error::new(
                     path.span(),
-                    "The test attribute is automatically added by #[moxie::test]",
+                    "The test attribute is automatically added by #[moxie_runtime::test]",
                 ));
             }
         }
@@ -463,7 +463,7 @@ mod tests {
         let e = validate_test_attributes(&function).unwrap_err();
         assert_eq!(
             e.to_string(),
-            "The test attribute is automatically added by #[moxie::test]"
+            "The test attribute is automatically added by #[moxie_runtime::test]"
         );
     }
 
@@ -477,7 +477,7 @@ mod tests {
         let e = validate_test_attributes(&function).unwrap_err();
         assert_eq!(
             e.to_string(),
-            "The test attribute is automatically added by #[moxie::test]"
+            "The test attribute is automatically added by #[moxie_runtime::test]"
         );
     }
 
@@ -491,7 +491,7 @@ mod tests {
         let e = validate_test_attributes(&function).unwrap_err();
         assert_eq!(
             e.to_string(),
-            "The test attribute is automatically added by #[moxie::test]"
+            "The test attribute is automatically added by #[moxie_runtime::test]"
         );
     }
 
@@ -505,7 +505,7 @@ mod tests {
         let e = validate_test_attributes(&function).unwrap_err();
         assert_eq!(
             e.to_string(),
-            "The test attribute is automatically added by #[moxie::test]"
+            "The test attribute is automatically added by #[moxie_runtime::test]"
         );
     }
 
@@ -519,7 +519,7 @@ mod tests {
         let e = validate_test_attributes(&function).unwrap_err();
         assert_eq!(
             e.to_string(),
-            "The test attribute is automatically added by #[moxie::test]"
+            "The test attribute is automatically added by #[moxie_runtime::test]"
         );
     }
 
@@ -543,7 +543,7 @@ mod tests {
         let e = validate_test_attributes(&function).unwrap_err();
         assert_eq!(
             e.to_string(),
-            "The test attribute is automatically added by #[moxie::test]"
+            "The test attribute is automatically added by #[moxie_runtime::test]"
         );
     }
 }

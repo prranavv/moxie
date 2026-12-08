@@ -1,5 +1,5 @@
 error: worker_threads must be an unsuffixed integer or a usize literal
- --> tests/macro_ui/config_invalid_suffix.rs:1:30
+ --> tests/macro_ui/config_invalid_suffix.rs:1:38
   |
-1 | #[moxie::main(worker_threads=4u8)]
-  |                              ^^^
+1 | #[moxie_runtime::main(worker_threads=4u8)]
+  |                                      ^^^
