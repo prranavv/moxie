@@ -1,5 +1,6 @@
 [workspace]
-members=["moxie-macros", "tests/fixtures/renamed_dependency"]
+members=["moxie-macros"]
+exclude = ["tests/fixtures/renamed_dependency"]
 resolver = "3"
 
 [package]

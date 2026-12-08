@@ -89,13 +89,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "renamed_dependency"
-version = "0.1.0"
-dependencies = [
- "moxie",
-]
-
-[[package]]
 name = "serde"
 version = "1.0.229"
 source = "registry+https://github.com/rust-lang/crates.io-index"
