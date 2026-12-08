@@ -71,6 +71,30 @@ pub(crate) fn validate_parameter_patterns(
     Ok(())
 }
 
+pub(crate) fn validate_test_attributes(
+    function: &ItemFn,
+) -> syn::Result<()> {
+    for attr in &function.attrs{
+        let path = attr.path();
+        if path.is_ident("test"){
+            return Err(syn::Error::new(path.span(), "The test attribute is automatically added by #[moxie::test]"))
+        }
+        if path.segments.len()==4{
+            let mut iter=path.segments.iter();
+            let first= iter.next().unwrap();
+            if first.ident=="core" || first.ident=="std"{
+                if iter.next().unwrap().ident=="prelude" && iter.next().unwrap().ident=="v1" && iter.next().unwrap().ident=="test"{
+                    return Err(syn::Error::new(
+                        path.span(),
+                        "The test attribute is automatically added by #[moxie::test]",
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests{
     use syn::{ItemFn, parse_quote};
