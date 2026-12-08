@@ -98,7 +98,7 @@ pub(crate) fn validate_test_attributes(
 #[cfg(test)]
 mod tests{
     use syn::{ItemFn, parse_quote};
-    use crate::validate::{validate_common_signature, validate_parameter_patterns, validate_test_signature};
+    use crate::validate::{validate_common_signature, validate_parameter_patterns, validate_test_attributes, validate_test_signature};
 
 
     #[test]
@@ -376,5 +376,101 @@ mod tests{
 
         let e=validate_parameter_patterns(&function).unwrap_err();
         assert_eq!(e.to_string(),"Unsupported parameter pattern: expected a named parameter");
+    }
+
+    #[test]
+    fn test_test_attributes_empty(){
+        let function: ItemFn = parse_quote!{
+            async fn test_example() {}
+        };
+
+        validate_test_attributes(&function).unwrap();
+    }
+
+    #[test]
+    fn test_test_attributes_supported(){
+        let function: ItemFn = parse_quote!{
+            #[should_panic]
+            #[ignore]
+            async fn test_example() {}
+        };
+
+        validate_test_attributes(&function).unwrap();
+    }
+
+    #[test]
+    fn test_test_attributes_duplicate(){
+        let function: ItemFn = parse_quote!{
+            #[test]
+            async fn test_example() {}
+        };
+
+        let e=validate_test_attributes(&function).unwrap_err();
+        assert_eq!(e.to_string(),"The test attribute is automatically added by #[moxie::test]");
+    }
+
+    #[test]
+    fn test_test_attributes_qualified_core(){
+        let function: ItemFn = parse_quote!{
+            #[core::prelude::v1::test]
+            async fn test_example() {}
+        };
+
+        let e=validate_test_attributes(&function).unwrap_err();
+        assert_eq!(e.to_string(),"The test attribute is automatically added by #[moxie::test]");
+    }
+
+    #[test]
+    fn test_test_attributes_absolute_core(){
+        let function: ItemFn = parse_quote!{
+            #[::core::prelude::v1::test]
+            async fn test_example() {}
+        };
+
+        let e=validate_test_attributes(&function).unwrap_err();
+        assert_eq!(e.to_string(),"The test attribute is automatically added by #[moxie::test]");
+    }
+
+    #[test]
+    fn test_test_attributes_qualified_std(){
+        let function: ItemFn = parse_quote!{
+            #[std::prelude::v1::test]
+            async fn test_example() {}
+        };
+
+        let e=validate_test_attributes(&function).unwrap_err();
+        assert_eq!(e.to_string(),"The test attribute is automatically added by #[moxie::test]");
+    }
+
+    #[test]
+    fn test_test_attributes_absolute_std(){
+        let function: ItemFn = parse_quote!{
+            #[::std::prelude::v1::test]
+            async fn test_example() {}
+        };
+
+        let e=validate_test_attributes(&function).unwrap_err();
+        assert_eq!(e.to_string(),"The test attribute is automatically added by #[moxie::test]");
+    }
+
+    #[test]
+    fn test_test_attributes_unrelated(){
+        let function: ItemFn = parse_quote!{
+            #[other_crate::test]
+            async fn test_example() {}
+        };
+        validate_test_attributes(&function).unwrap()
+    }
+
+    #[test]
+    fn test_test_attributes_multiple_with_duplicate(){
+        let function: ItemFn = parse_quote!{
+            #[should_panic]
+            #[test]
+            #[ignore]
+            async fn test_example() {}
+        };
+        let e=validate_test_attributes(&function).unwrap_err();
+        assert_eq!(e.to_string(),"The test attribute is automatically added by #[moxie::test]");
     }
 }
