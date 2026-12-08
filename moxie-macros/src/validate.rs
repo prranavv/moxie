@@ -1,4 +1,4 @@
-use syn::{ItemFn, Safety, spanned::Spanned};
+use syn::{FnArg, ItemFn, Pat, Safety, spanned::Spanned};
 
 pub(crate) fn validate_test_signature(
     function: &ItemFn,
@@ -44,10 +44,37 @@ pub(crate) fn validate_common_signature(
     Ok(())
 }
 
+pub(crate) fn validate_parameter_patterns(
+    function: &ItemFn,
+) -> syn::Result<()> {
+    for input in &function.sig.inputs{
+        match input{
+            FnArg::Receiver(token)=>{
+                return Err(syn::Error::new(token.span(), "Unsupported parameter pattern: expected a named parameter"))
+            },
+            FnArg::Typed(token)=>{
+                let pat = &token.pat;
+                match pat.as_ref() {
+                    Pat::Ident(ident)=>{
+                        if ident.by_ref.is_some(){
+                            return Err(syn::Error::new(ident.by_ref.span(), "Unsupported parameter pattern: reference bindings are not supported"))
+                        }
+                        if let Some((at,_inner_pat))=&ident.subpat{
+                            return Err(syn::Error::new(at.span(), "Unsupported parameter pattern: @ bindings are not supported"))
+                        }
+                    },
+                    _=>return Err(syn::Error::new(pat.span(), "Unsupported parameter pattern: expected a named parameter"))
+                }
+            }
+        }
+    };
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests{
     use syn::{ItemFn, parse_quote};
-    use crate::validate::{validate_common_signature, validate_test_signature};
+    use crate::validate::{validate_common_signature, validate_parameter_patterns, validate_test_signature};
 
 
     #[test]
@@ -200,5 +227,130 @@ mod tests{
         };
 
         validate_common_signature(&function).unwrap();
+    }
+
+    #[test]
+    fn test_parameter_patterns_empty(){
+        let function: ItemFn = parse_quote!{
+            async fn test_example() {}
+        };
+
+        validate_parameter_patterns(&function).unwrap();
+    }
+
+    #[test]
+    fn test_parameter_patterns_named(){
+        let function: ItemFn = parse_quote!{
+            async fn test_example(x: usize) {}
+        };
+
+        validate_parameter_patterns(&function).unwrap();
+    }
+
+    #[test]
+    fn test_parameter_patterns_mutable(){
+        let function: ItemFn = parse_quote!{
+            async fn test_example(mut x: usize) {}
+        };
+
+        validate_parameter_patterns(&function).unwrap();
+    }
+
+    #[test]
+    fn test_parameter_patterns_reference_type(){
+        let function: ItemFn = parse_quote!{
+            async fn test_example(x: &String) {}
+        };
+
+        validate_parameter_patterns(&function).unwrap();
+    }
+
+    #[test]
+    fn test_parameter_patterns_multiple_named(){
+        let function: ItemFn = parse_quote!{
+            async fn test_example(x: usize, mut y: String, z: &str) {}
+        };
+
+        validate_parameter_patterns(&function).unwrap();
+    }
+
+    #[test]
+    fn test_parameter_patterns_wildcard(){
+        let function: ItemFn = parse_quote!{
+            async fn test_example(_: usize) {}
+        };
+
+        let e=validate_parameter_patterns(&function).unwrap_err();
+        assert_eq!(e.to_string(),"Unsupported parameter pattern: expected a named parameter");
+    }
+
+    #[test]
+    fn test_parameter_patterns_tuple(){
+        let function: ItemFn = parse_quote!{
+            async fn test_example((x, y): (usize, usize)) {}
+        };
+
+        let e=validate_parameter_patterns(&function).unwrap_err();
+        assert_eq!(e.to_string(),"Unsupported parameter pattern: expected a named parameter");
+    }
+
+    #[test]
+    fn test_parameter_patterns_struct(){
+        let function: ItemFn = parse_quote!{
+            async fn test_example(Point { x, y }: Point) {}
+        };
+
+        let e=validate_parameter_patterns(&function).unwrap_err();
+        assert_eq!(e.to_string(),"Unsupported parameter pattern: expected a named parameter");
+    }
+
+    #[test]
+    fn test_parameter_patterns_reference(){
+        let function: ItemFn = parse_quote!{
+            async fn test_example(&x: &usize) {}
+        };
+
+        let e=validate_parameter_patterns(&function).unwrap_err();
+        assert_eq!(e.to_string(),"Unsupported parameter pattern: expected a named parameter");
+    }
+
+    #[test]
+    fn test_parameter_patterns_ref_binding(){
+        let function: ItemFn = parse_quote!{
+            async fn test_example(ref x: String) {}
+        };
+
+        let e=validate_parameter_patterns(&function).unwrap_err();
+        assert_eq!(e.to_string(),"Unsupported parameter pattern: reference bindings are not supported");
+    }
+
+    #[test]
+    fn test_parameter_patterns_ref_mut_binding(){
+        let function: ItemFn = parse_quote!{
+            async fn test_example(ref mut x: String) {}
+        };
+
+        let e=validate_parameter_patterns(&function).unwrap_err();
+        assert_eq!(e.to_string(),"Unsupported parameter pattern: reference bindings are not supported");
+    }
+
+    #[test]
+    fn test_parameter_patterns_at_binding(){
+        let function: ItemFn = parse_quote!{
+            async fn test_example(x @ _: usize) {}
+        };
+
+        let e=validate_parameter_patterns(&function).unwrap_err();
+        assert_eq!(e.to_string(),"Unsupported parameter pattern: @ bindings are not supported");
+    }
+
+    #[test]
+    fn test_parameter_patterns_receiver(){
+        let function: ItemFn = parse_quote!{
+            async fn test_example(&self) {}
+        };
+
+        let e=validate_parameter_patterns(&function).unwrap_err();
+        assert_eq!(e.to_string(),"Unsupported parameter pattern: expected a named parameter");
     }
 }
