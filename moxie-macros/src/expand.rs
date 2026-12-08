@@ -13,7 +13,7 @@ pub(crate) fn expand(config: MacroConfig, mut function: ItemFn) -> syn::Result<I
     validate_parameter_patterns(&function)?;
     let crate_path = match crate_name("moxie") {
         Ok(FoundCrate::Itself) => {
-            quote! { crate }
+            quote! { ::moxie }
         }
         Ok(FoundCrate::Name(name)) => {
             let ident = Ident::new(&name, Span::call_site());

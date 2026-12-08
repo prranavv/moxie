@@ -69,6 +69,9 @@
 //! Graceful shutdown may wait indefinitely for unfinished tasks.
 //! Panics in spawned tasks may terminate worker threads and
 //! prevent the runtime from shutting down successfully.
+
+extern crate self as moxie;
+
 mod executor;
 mod runtime;
 mod scheduler;
@@ -83,3 +86,19 @@ pub use runtime::error::{RuntimeBuildError, SpawnError};
 pub use runtime::handle::RuntimeHandle;
 pub use runtime::runtime::Runtime;
 pub use runtime::spawn::spawn;
+
+
+#[cfg(test)]
+mod macro_tests{
+
+    #[crate::main]
+    async fn internal_async_function() -> usize{
+        42
+    }
+
+    #[test]
+    fn test_internal_main_macro(){
+        let x =internal_async_function();
+        assert_eq!(x,42)
+    }
+}
