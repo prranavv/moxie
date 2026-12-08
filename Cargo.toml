@@ -3,6 +3,7 @@ members = ["moxie-macros"]
 exclude = [
     "tests/fixtures/renamed_dependency",
     "tests/fixtures/result_error",
+    "tests/macro_fixtures.rs"
 ]
 resolver = "3"
 
