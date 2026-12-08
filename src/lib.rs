@@ -1,10 +1,13 @@
 //! # Moxie
 //!
 //! **Moxie** is a multithreaded asynchronous runtime built from scratch in Rust,
-//! designed to explore the internals of asynchronous execution and systems programming in general
+//! designed to explore the internals of asynchronous execution and systems programming.
 //!
-//! Moxie exposes a runtime API for spawning tasks, executing futures, managing runtime contexts
-//! and coordinating graceful shutdown
+//! Moxie provides APIs for spawning tasks, executing futures, managing runtime
+//! contexts and coordinating graceful shutdown. It also provides procedural macros
+//! for asynchronous entry points and tests.
+//!
+//! ## Motivation
 //!
 //! The motivation behind Moxie came from an interview where I realized
 //! that my understanding of asynchronous runtime internals was not
@@ -14,26 +17,68 @@
 //! to build an asynchronous runtime from scratch to develop a deeper,
 //! practical understanding of its architecture.
 //!
-//! # Features
-//!  It currently supports the following features
-//! - Multithreaded Execution
-//! - Task scheduling
-//! - Runtime handles
-//! - Global task spawning
-//! - Blocking execution of futures
-//! - Graceful shutdown
-//! - Fallible runtime construction
+//! ## Features
 //!
-//! # Quick Start
+//! - Multithreaded execution with a configurable worker pool.
+//! - Task scheduling and wake-driven polling of futures.
+//! - Runtime handles and thread-local runtime contexts.
+//! - Global task spawning.
+//! - Blocking execution of futures with `block_on`.
+//! - Graceful shutdown.
+//! - Fallible runtime construction.
+//! - `#[moxie::main]` and `#[moxie::test]` procedural macros.
 //!
-//! To execute asynchronous futures, create a runtime using either
-//! [`RuntimeBuilder`] or [`Runtime`].
+//! ## Quick start
 //!
+//! ### Using the main macro
+//!
+//! `#[moxie::main]` transforms an asynchronous function into a synchronous
+//! wrapper that constructs a runtime, executes the future on the calling thread
+//! and gracefully shuts down the runtime before returning the result.
+//!
+//! ```rust
+//! #[moxie::main]
+//! async fn main() {
+//!     let result = async { 42 }.await;
+//!     assert_eq!(result, 42);
+//! }
 //! ```
+//!
+//! ### Configuring worker threads and spawning tasks
+//!
+//! Both macros accept an optional `worker_threads` argument, which must be a
+//! positive integer literal (unsuffixed or suffixed with `usize`). By default,
+//! Moxie uses the available parallelism reported by the standard library,
+//! falling back to one worker if that information is unavailable.
+//!
+//! ```rust
+//! #[moxie::main(worker_threads = 4)]
+//! async fn main() {
+//!     moxie::spawn(async {
+//!         println!("Running on a Moxie worker");
+//!     })
+//!     .unwrap();
+//! }
+//! ```
+//!
+//! The root future runs on the calling thread; spawned tasks execute on the
+//! worker pool. Global [`spawn`] requires an active runtime context and currently
+//! accepts futures with `Output = ()` that are `Send + 'static`. On normal
+//! completion of the root future, the macro waits for graceful shutdown.
+//!
+//! ### Using the runtime directly
+//!
+//! Use [`RuntimeBuilder`] or [`Runtime`] when explicit control over construction,
+//! execution and shutdown is needed.
+//!
+//! ```rust
 //! use moxie::RuntimeBuilder;
 //!
 //! fn main() {
-//!     let rt = RuntimeBuilder::new().build().unwrap();
+//!     let rt = RuntimeBuilder::new()
+//!         .worker_threads(2)
+//!         .build()
+//!         .unwrap();
 //!
 //!     let result = rt.block_on(async { 42 });
 //!     assert_eq!(result, 42);
@@ -41,34 +86,69 @@
 //!     rt.shutdown().unwrap();
 //! }
 //! ```
-//! # Error Handling
 //!
-//! Moxie provides both fallible and panicking runtime constructors.
+//! `block_on` supports futures that are not `Send` or `'static`, and returns
+//! their output directly. Runtime handles can be cloned and used to submit tasks
+//! from other threads while the runtime is running.
 //!
-//! [`Runtime::try_new`] and [`RuntimeBuilder::build`] return a
-//! [`RuntimeBuildError`] if runtime construction fails.
+//! ### Writing asynchronous tests
 //!
-//! [`Runtime::new`] panics if runtime construction fails.
+//! Use `#[moxie::test]` in a Rust test module or integration test file.
+//! The macro generates a synchronous test function that runs the asynchronous
+//! body using a Moxie runtime. No additional `#[test]` attribute is needed.
 //!
-//! Task spawning operations return a [`SpawnError`] when a task
-//! cannot be submitted to the runtime.
+//! ```rust,no_run
+//! #[moxie::test(worker_threads = 2)]
+//! async fn async_test() {
+//!     let result = async { 42 }.await;
+//!     assert_eq!(result, 42);
+//! }
+//! ```
 //!
-//! # Limitations
+//! This example illustrates a test definition; run such tests with `cargo test`.
 //!
-//! Moxie is currently under active development. The following
-//! features are not yet implemented:
+//! The test macro also supports `Result`-returning tests and standard test
+//! attributes such as `#[should_panic]` and `#[ignore]`. Test functions cannot
+//! take arguments or declare generic parameters.
 //!
-//! - I/O reactor
-//! - Asynchronous networking
-//! - Timer driver
-//! - Task cancellation
-//! - Task join handles
-//! - Task panic isolation
-//! - Work stealing
+//! ## Error handling
 //!
-//! Graceful shutdown may wait indefinitely for unfinished tasks.
-//! Panics in spawned tasks may terminate worker threads and
-//! prevent the runtime from shutting down successfully.
+//! [`Runtime::try_new`] and [`RuntimeBuilder::build`] return a [`RuntimeBuildError`]
+//! if runtime construction fails. [`Runtime::new`] panics on construction failure.
+//!
+//! Task spawning operations return a [`SpawnError`] when a task cannot be
+//! submitted to the runtime.
+//!
+//! The procedural macros panic if runtime construction or explicit shutdown
+//! returns an error. They preserve the annotated function's return type,
+//! including `Result` values. A returned `Err` does not bypass graceful
+//! shutdown. Nested runtime execution through `block_on` is not supported.
+//!
+//! ## Limitations
+//!
+//! Moxie is under active development and is intended as a learning project,
+//! not as a production-ready replacement for established asynchronous runtimes.
+//!
+//! The following features are not yet implemented:
+//!
+//! - I/O reactor.
+//! - Asynchronous networking.
+//! - Timer driver.
+//! - Task cancellation.
+//! - Task join handles.
+//! - Task panic isolation.
+//! - Work stealing.
+//!
+//! Graceful shutdown may wait indefinitely for unfinished tasks. Panics in
+//! spawned tasks may terminate worker threads and prevent the runtime from
+//! shutting down successfully. If the root future panics, the macro's explicit
+//! shutdown call is skipped; dropping the runtime initiates shutdown without
+//! joining the worker threads.
+//!
+//! The macros require safe asynchronous Rust functions without `const`, explicit
+//! ABI or variadic signatures. The main macro supports ordinary named parameters
+//! (including mutable bindings), generics and borrowed return values, but not
+//! destructuring parameter patterns, `ref` bindings, `@` bindings or receivers.
 
 extern crate self as moxie;
 
@@ -87,18 +167,17 @@ pub use runtime::handle::RuntimeHandle;
 pub use runtime::runtime::Runtime;
 pub use runtime::spawn::spawn;
 
-
 #[cfg(test)]
-mod macro_tests{
+mod macro_tests {
 
     #[crate::main]
-    async fn internal_async_function() -> usize{
+    async fn internal_async_function() -> usize {
         42
     }
 
     #[test]
-    fn test_internal_main_macro(){
-        let x =internal_async_function();
-        assert_eq!(x,42)
+    fn test_internal_main_macro() {
+        let x = internal_async_function();
+        assert_eq!(x, 42)
     }
 }
