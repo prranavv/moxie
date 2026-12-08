@@ -24,6 +24,14 @@ impl Parse for MacroConfig {
             }
             let _punct = input.parse::<Token![=]>()?;
             let literal: LitInt = input.parse()?;
+            let suffix=literal.suffix();
+            if !suffix.is_empty() && suffix != "usize"{
+                return Err(syn::Error::new(
+                    literal.span(),
+                    "worker_threads must be an unsuffixed integer or a usize literal",
+                ));
+            }
+
             let value = literal.base10_parse::<usize>()?;
 
             if value == 0 {
