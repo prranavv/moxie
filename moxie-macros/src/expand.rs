@@ -3,9 +3,11 @@ use proc_macro2::Span;
 use quote::quote;
 use syn::{Ident, ItemFn, Pat, Stmt, parse_quote};
 
-use crate::{MacroConfig, validate::validate_common_signature};
+use crate::{MacroConfig, validate::{validate_common_signature, validate_parameter_patterns}};
 
 pub(crate) fn expand(config: MacroConfig, mut function: ItemFn) -> syn::Result<ItemFn> {
+    validate_common_signature(&function)?;
+    validate_parameter_patterns(&function)?;
     let crate_path = match crate_name("moxie") {
         Ok(FoundCrate::Itself) => {
             quote! { crate }
@@ -25,7 +27,6 @@ pub(crate) fn expand(config: MacroConfig, mut function: ItemFn) -> syn::Result<I
         }
     };
 
-    validate_common_signature(&function)?;
     function.sig.asyncness = None;
     let runtime_ident = Ident::new("rt", Span::mixed_site());
     let result = Ident::new("result", Span::mixed_site());
