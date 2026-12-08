@@ -1,0 +1,5 @@
+error: Unsupported parameter pattern: expected a named parameter
+ --> tests/macro_ui/main_tuple_parameter.rs:2:18
+  |
+2 | async fn example((x, y): (usize, usize)) {}
+  |                  ^^^^^^

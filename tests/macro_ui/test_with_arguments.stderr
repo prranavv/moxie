@@ -1,0 +1,5 @@
+error: Test functions must not accept arguments
+ --> tests/macro_ui/test_with_arguments.rs:2:18
+  |
+2 | async fn example(x: usize){}
+  |                  ^

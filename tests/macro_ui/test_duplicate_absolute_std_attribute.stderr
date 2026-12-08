@@ -1,0 +1,5 @@
+error: The test attribute is automatically added by #[moxie::test]
+ --> tests/macro_ui/test_duplicate_absolute_std_attribute.rs:2:3
+  |
+2 | #[::std::prelude::v1::test]
+  |   ^

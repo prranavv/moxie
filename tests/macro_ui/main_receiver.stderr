@@ -1,0 +1,5 @@
+error: Unsupported parameter pattern: @ bindings are not supported
+ --> tests/macro_ui/main_receiver.rs:2:20
+  |
+2 | async fn example(x @ _: usize) {}
+  |                    ^

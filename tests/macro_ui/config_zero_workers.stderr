@@ -1,0 +1,5 @@
+error: worker_threads must be greater than zero
+ --> tests/macro_ui/config_zero_workers.rs:1:31
+  |
+1 | #[moxie::main(worker_threads =0)]
+  |                               ^

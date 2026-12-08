@@ -1,0 +1,5 @@
+error: Function must not be const
+ --> tests/macro_ui/main_const.rs:2:1
+  |
+2 | const async fn example(){}
+  | ^^^^^

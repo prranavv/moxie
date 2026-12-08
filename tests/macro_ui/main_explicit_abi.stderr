@@ -1,0 +1,5 @@
+error: Function must not declare an explicit ABI
+ --> tests/macro_ui/main_explicit_abi.rs:2:7
+  |
+2 | async extern "C" fn example(){}
+  |       ^^^^^^

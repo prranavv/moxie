@@ -1,0 +1,5 @@
+error: Test functions must not have generic parameters
+ --> tests/macro_ui/test_with_type_generic.rs:2:18
+  |
+2 | async fn example<T>(){}
+  |                  ^

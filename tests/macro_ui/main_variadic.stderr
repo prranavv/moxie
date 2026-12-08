@@ -1,0 +1,5 @@
+error: Function must not accept variadic arguments
+ --> tests/macro_ui/main_variadic.rs:2:33
+  |
+2 | async fn example(count: i32, _: ...) {}
+  |                                 ^

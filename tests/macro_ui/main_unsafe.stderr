@@ -1,0 +1,5 @@
+error: Function must not be unsafe
+ --> tests/macro_ui/main_unsafe.rs:2:7
+  |
+2 | async unsafe fn example(){}
+  |       ^^^^^^

@@ -1,0 +1,5 @@
+error: Unsupported parameter pattern: reference bindings are not supported
+ --> tests/macro_ui/main_ref_binding.rs:2:18
+  |
+2 | async fn example(ref x: String) {}
+  |                  ^^^

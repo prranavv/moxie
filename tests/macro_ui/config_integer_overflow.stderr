@@ -1,0 +1,5 @@
+error: number too large to fit in target type
+ --> tests/macro_ui/config_integer_overflow.rs:1:30
+  |
+1 | #[moxie::main(worker_threads=18446744073709551616)]
+  |                              ^^^^^^^^^^^^^^^^^^^^
