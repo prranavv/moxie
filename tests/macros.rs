@@ -571,7 +571,7 @@ async fn test_async_macro_ignore() {
 }
 
 #[moxie::test]
-#[cfg(all())]
+#[cfg(test)]
 async fn test_async_macro_cfg_enabled() {
     let future = async { 42 }.await;
     assert_eq!(future, 42);
