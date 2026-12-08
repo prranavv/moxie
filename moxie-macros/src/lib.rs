@@ -49,7 +49,7 @@ use syn::{ItemFn, parse_macro_input, parse_quote};
 /// Execute an asynchronous entry point using the default configuration:
 ///
 /// ```
-/// #[moxie::main]
+/// #[moxie_runtime::main]
 /// async fn main() {
 ///     let value = async { 42 }.await;
 ///     assert_eq!(value, 42);
@@ -59,7 +59,7 @@ use syn::{ItemFn, parse_macro_input, parse_quote};
 /// Configure the number of worker threads:
 ///
 /// ```
-/// #[moxie::main(worker_threads = 4)]
+/// #[moxie_runtime::main(worker_threads = 4)]
 /// async fn main() {
 ///     let value = async { 42 }.await;
 ///     assert_eq!(value, 42);
@@ -69,7 +69,7 @@ use syn::{ItemFn, parse_macro_input, parse_quote};
 /// Return a value from a function other than the entry point:
 ///
 /// ```
-/// #[moxie::main]
+/// #[moxie_runtime::main]
 /// async fn calculate(value: usize) -> usize {
 ///     async { value * 2 }.await
 /// }

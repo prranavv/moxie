@@ -59,7 +59,7 @@ use std::{
 /// # Examples
 ///
 /// ```
-/// use moxie::Runtime;
+/// use moxie_runtime::Runtime;
 ///
 /// let rt = Runtime::new(4);
 ///
@@ -104,7 +104,7 @@ impl Runtime {
     /// # Examples
     ///
     /// ```
-    /// use moxie::Runtime;
+    /// use moxie_runtime::Runtime;
     ///
     /// let rt = Runtime::new(4);
     /// rt.shutdown().unwrap();
@@ -140,7 +140,7 @@ impl Runtime {
     /// Successful runtime construction:
     ///
     /// ```
-    /// use moxie::Runtime;
+    /// use moxie_runtime::Runtime;
     ///
     /// let rt = Runtime::try_new(4).unwrap();
     /// rt.shutdown().unwrap();
@@ -149,7 +149,7 @@ impl Runtime {
     /// Handling an invalid worker count:
     ///
     /// ```
-    /// use moxie::{Runtime, RuntimeBuildError};
+    /// use moxie_runtime::{Runtime, RuntimeBuildError};
     ///
     /// let result = Runtime::try_new(0);
     ///
@@ -227,7 +227,7 @@ impl Runtime {
     /// # Examples
     ///
     /// ```
-    /// use moxie::Runtime;
+    /// use moxie_runtime::Runtime;
     /// use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
     ///
     /// let rt = Runtime::new(4);
@@ -297,7 +297,7 @@ impl Runtime {
     /// # Examples
     ///
     /// ```
-    /// use moxie::Runtime;
+    /// use moxie_runtime::Runtime;
     ///
     /// let rt = Runtime::new(4);
     ///
@@ -313,7 +313,7 @@ impl Runtime {
     /// Executing a non-Send future that borrows local data:
     ///
     /// ```
-    /// use moxie::Runtime;
+    /// use moxie_runtime::Runtime;
     /// use std::rc::Rc;
     ///
     /// let rt = Runtime::new(2);
@@ -388,7 +388,7 @@ impl Runtime {
     /// # Examples
     ///
     /// ```
-    /// use moxie::Runtime;
+    /// use moxie_runtime::Runtime;
     ///
     /// let rt = Runtime::new(4);
     ///
@@ -431,7 +431,7 @@ impl Runtime {
     /// # Examples
     ///
     /// ```
-    /// use moxie::Runtime;
+    /// use moxie_runtime::Runtime;
     /// use std::thread;
     ///
     /// let rt = Runtime::new(4);

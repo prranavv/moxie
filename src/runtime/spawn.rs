@@ -83,7 +83,7 @@ where
 /// Spawning from within a root future:
 ///
 /// ```
-/// use moxie::{spawn, Runtime};
+/// use moxie_runtime::{spawn, Runtime};
 ///
 /// let rt = Runtime::new(2);
 /// rt.block_on(async {
@@ -97,7 +97,7 @@ where
 /// Calling outside a runtime context:
 ///
 /// ```
-/// use moxie::{spawn, SpawnError};
+/// use moxie_runtime::{spawn, SpawnError};
 ///
 /// assert!(matches!(spawn(async {}), Err(SpawnError::NoRuntimeContext)));
 /// ```

@@ -110,7 +110,10 @@ fn test_main_macro_panic_recovery() {
     let message = error.downcast_ref::<&str>().copied().unwrap();
     assert_eq!(message, "panic");
 
-    assert_eq!(spawn(async {}), Err(moxie_runtime::SpawnError::NoRuntimeContext));
+    assert_eq!(
+        spawn(async {}),
+        Err(moxie_runtime::SpawnError::NoRuntimeContext)
+    );
     assert_eq!(new(), 42)
 }
 

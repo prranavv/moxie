@@ -32,12 +32,12 @@
 //!
 //! ### Using the main macro
 //!
-//! `#[moxie::main]` transforms an asynchronous function into a synchronous
+//! `#[moxie_runtime::main]` transforms an asynchronous function into a synchronous
 //! wrapper that constructs a runtime, executes the future on the calling thread
 //! and gracefully shuts down the runtime before returning the result.
 //!
 //! ```rust
-//! #[moxie::main]
+//! #[moxie_runtime::main]
 //! async fn main() {
 //!     let result = async { 42 }.await;
 //!     assert_eq!(result, 42);
@@ -52,9 +52,9 @@
 //! falling back to one worker if that information is unavailable.
 //!
 //! ```rust
-//! #[moxie::main(worker_threads = 4)]
+//! #[moxie_runtime::main(worker_threads = 4)]
 //! async fn main() {
-//!     moxie::spawn(async {
+//!     moxie_runtime::spawn(async {
 //!         println!("Running on a Moxie worker");
 //!     })
 //!     .unwrap();
@@ -72,7 +72,7 @@
 //! execution and shutdown is needed.
 //!
 //! ```rust
-//! use moxie::RuntimeBuilder;
+//! use moxie_runtime::RuntimeBuilder;
 //!
 //! fn main() {
 //!     let rt = RuntimeBuilder::new()

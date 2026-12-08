@@ -18,7 +18,7 @@ use crate::{
 /// # Examples
 ///
 /// ```
-/// use moxie::{Runtime, SpawnError};
+/// use moxie_runtime::{Runtime, SpawnError};
 ///
 /// let rt = Runtime::new(2);
 /// let handle = rt.handle();
@@ -76,7 +76,7 @@ impl RuntimeHandle {
     /// # Examples
     ///
     /// ```
-    /// use moxie::Runtime;
+    /// use moxie_runtime::Runtime;
     /// use std::thread;
     ///
     /// let rt = Runtime::new(2);

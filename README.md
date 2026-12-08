@@ -30,24 +30,41 @@ practical understanding of its architecture.
 
 ## Getting started
 
-For local development, add Moxie to a Rust project's `Cargo.toml` using a
-path dependency. Adjust the path to point to the Moxie repository:
+Install Moxie using Cargo:
+
+```bash
+cargo add moxie-runtime
+```
+
+Alternatively, add Moxie to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-moxie = { path = "../moxie" }
+moxie-runtime = "0.1.0"
+```
+
+### Quick start
+
+```rust
+#[moxie_runtime::main]
+async fn main() {
+    moxie_runtime::spawn(async {
+        println!("Hello from Moxie!");
+    })
+    .unwrap();
+}
 ```
 
 ## Quick start
 
 ### Using the main macro
 
-`#[moxie::main]` transforms an asynchronous function into a synchronous
+`#[moxie_runtime::main]` transforms an asynchronous function into a synchronous
 wrapper that constructs a runtime, executes the future on the calling thread
 and gracefully shuts down the runtime before returning the result.
 
 ```rust
-#[moxie::main]
+#[moxie_runtime::main]
 async fn main() {
     let result = async { 42 }.await;
     assert_eq!(result, 42);
@@ -62,9 +79,9 @@ Moxie uses the available parallelism reported by the standard library,
 falling back to one worker if that information is unavailable.
 
 ```rust
-#[moxie::main(worker_threads = 4)]
+#[moxie_runtime::main(worker_threads = 4)]
 async fn main() {
-    moxie::spawn(async {
+    moxie_runtime::spawn(async {
         println!("Running on a Moxie worker");
     })
     .unwrap();
@@ -82,7 +99,7 @@ Use `RuntimeBuilder` or `Runtime` when explicit control over construction,
 execution and shutdown is needed.
 
 ```rust
-use moxie::RuntimeBuilder;
+use moxie_runtime::RuntimeBuilder;
 
 fn main() {
     let rt = RuntimeBuilder::new()

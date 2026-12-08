@@ -23,7 +23,7 @@ use crate::runtime::{error::RuntimeBuildError, runtime::Runtime};
 /// Constructing a runtime with the default configuration:
 ///
 /// ```
-/// use moxie::RuntimeBuilder;
+/// use moxie_runtime::RuntimeBuilder;
 ///
 /// let rt = RuntimeBuilder::new().build().unwrap();
 /// rt.shutdown().unwrap();
@@ -32,7 +32,7 @@ use crate::runtime::{error::RuntimeBuildError, runtime::Runtime};
 /// Constructing a runtime with a custom worker count:
 ///
 /// ```
-/// use moxie::RuntimeBuilder;
+/// use moxie_runtime::RuntimeBuilder;
 ///
 /// let rt = RuntimeBuilder::new()
 ///     .worker_threads(4)
@@ -74,7 +74,7 @@ impl RuntimeBuilder {
     /// # Examples
     ///
     /// ```
-    /// use moxie::RuntimeBuilder;
+    /// use moxie_runtime::RuntimeBuilder;
     ///
     /// let rt = RuntimeBuilder::new()
     ///     .worker_threads(2)
@@ -104,7 +104,7 @@ impl RuntimeBuilder {
     /// # Examples
     ///
     /// ```
-    /// use moxie::{RuntimeBuilder, RuntimeBuildError};
+    /// use moxie_runtime::{RuntimeBuilder, RuntimeBuildError};
     ///
     /// let result = RuntimeBuilder::new().worker_threads(0).build();
     /// assert!(matches!(result, Err(RuntimeBuildError::InvalidWorkerCount)));
