@@ -55,6 +55,7 @@ dependencies = [
 name = "moxie-macros"
 version = "0.1.0"
 dependencies = [
+ "moxie",
  "proc-macro-crate",
  "proc-macro2",
  "quote",
