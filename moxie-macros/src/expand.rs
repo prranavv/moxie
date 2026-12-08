@@ -35,21 +35,15 @@ pub(crate) fn expand(config: MacroConfig, mut function: ItemFn) -> syn::Result<I
     let result = Ident::new("result", Span::mixed_site());
     let mut inputs = vec![];
     for x in &function.sig.inputs {
-        match x {
-            syn::FnArg::Typed(y) => {
-                let pat = y.pat.as_ref();
-                match pat {
-                    Pat::Ident(e) => {
-                        let ident = &e.ident;
-                        let x: Stmt = parse_quote! {
-                            let _ = &#ident;
-                        };
-                        inputs.push(x);
-                    }
-                    _ => {}
-                }
+        if let syn::FnArg::Typed(y) = x {
+            let pat = y.pat.as_ref();
+            if let Pat::Ident(e) = pat {
+                let ident = &e.ident;
+                let x: Stmt = parse_quote! {
+                    let _ = &#ident;
+                };
+                inputs.push(x);
             }
-            _ => {}
         }
     }
     function.block.stmts.splice(0..0, inputs);

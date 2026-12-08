@@ -39,8 +39,7 @@ fn test_main_macro_return_value() {
 
 #[moxie::main]
 async fn new() -> usize {
-    let x = helper().await;
-    x
+    helper().await
 }
 
 #[test]
@@ -468,8 +467,7 @@ fn test_main_macro_trailing_comma() {
 
 #[moxie::main(worker_threads = 2)]
 async fn new18() -> usize {
-    let future = async { 42 }.await;
-    future
+    async { 42 }.await
 }
 
 #[test]
