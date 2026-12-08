@@ -602,13 +602,6 @@ async fn test_async_macro_result_success() -> Result<(), &'static str> {
     Ok(())
 }
 
-#[moxie::test]
-#[ignore = "Intentionally returns Err to verify test harness behaviour"]
-async fn test_async_macro_result_error() -> Result<(), &'static str> {
-    t3(false).await?;
-    Ok(())
-}
-
 #[moxie::test(worker_threads = 2)]
 async fn test_async_macro_global_spawn() {
     let counter = Arc::new(AtomicUsize::new(0));
