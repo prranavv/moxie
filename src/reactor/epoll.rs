@@ -1,54 +1,64 @@
-use std::{io, os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd}};
+use std::{
+    io,
+    os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd},
+};
 
-use libc::{EPOLL_CLOEXEC, EPOLL_CTL_ADD, EPOLLIN, EPOLLOUT};
+use libc::{EPOLL_CLOEXEC, EPOLL_CTL_ADD, EPOLLERR, EPOLLHUP, EPOLLIN, EPOLLOUT};
 
-use crate::reactor::interest::Interest;
+use crate::reactor::{event::Event, interest::Interest};
 
-pub(crate) struct Epoll{
-    fd: OwnedFd
+pub(crate) struct Epoll {
+    fd: OwnedFd,
 }
 
 const fn to_epoll_events(interest: Interest) -> u32 {
-    let mut bitmask:u32=0;
-    if interest.is_readable(){
+    let mut bitmask: u32 = 0;
+    if interest.is_readable() {
         bitmask = bitmask | EPOLLIN as u32;
     };
-    if interest.is_writable(){
+    if interest.is_writable() {
         bitmask = bitmask | EPOLLOUT as u32;
     }
     bitmask
 }
 
-impl Epoll{
-    pub(crate) fn new()->io::Result<Self>{
+const fn from_epoll_event(event: libc::epoll_event) -> Event {
+    let flags = event.events;
+    let readable = (flags & EPOLLIN as u32) != 0;
+    let writable = (flags & EPOLLOUT as u32) != 0;
+    let error = (flags & EPOLLERR as u32) != 0;
+    let hangup = (flags & EPOLLHUP as u32) != 0;
+
+    let token = event.u64;
+    Event::new(token, readable, writable, error, hangup)
+}
+
+impl Epoll {
+    pub(crate) fn new() -> io::Result<Self> {
         // SAFETY: EPOLL_CLOEXEC is a valid flag, and
         // epoll_create1 does not require any pointers.
-        let fd = unsafe {
-            libc::epoll_create1(EPOLL_CLOEXEC)
-        };
-        if fd==-1{
-            return Err(io::Error::last_os_error())
+        let fd = unsafe { libc::epoll_create1(EPOLL_CLOEXEC) };
+        if fd == -1 {
+            return Err(io::Error::last_os_error());
         }
 
         // SAFETY: epoll_create1 succeeded and returned
         // a valid, newly owned file descriptor.
-        let owned = unsafe {
-            OwnedFd::from_raw_fd(fd)
-        };
-        Ok(
-            Self { fd: owned }
-        )
+        let owned = unsafe { OwnedFd::from_raw_fd(fd) };
+        Ok(Self { fd: owned })
     }
 
-    pub(crate) fn add(&self,fd:BorrowedFd<'_>,events:u32,token:u64)->io::Result<()>{
-        let mut event = libc::epoll_event{
-            events,
-            u64:token
-        };
+    pub(crate) fn add(&self, fd: BorrowedFd<'_>, events: u32, token: u64) -> io::Result<()> {
+        let mut event = libc::epoll_event { events, u64: token };
         let result = unsafe {
-            libc::epoll_ctl(self.fd.as_raw_fd(), EPOLL_CTL_ADD, fd.as_raw_fd(), &mut event)
+            libc::epoll_ctl(
+                self.fd.as_raw_fd(),
+                EPOLL_CTL_ADD,
+                fd.as_raw_fd(),
+                &mut event,
+            )
         };
-        if result==-1{
+        if result == -1 {
             return Err(io::Error::last_os_error());
         }
         Ok(())
@@ -56,26 +66,29 @@ impl Epoll{
 }
 
 #[cfg(test)]
-mod tests{
-    use std::os::{fd::{AsFd, AsRawFd}, unix::net::UnixStream};
+mod tests {
+    use std::os::{
+        fd::{AsFd, AsRawFd},
+        unix::net::UnixStream,
+    };
 
-use libc::{EPOLLIN, EPOLLOUT, F_GETFD, FD_CLOEXEC};
-use static_assertions::assert_impl_all;
+    use libc::{EPOLLERR, EPOLLHUP, EPOLLIN, EPOLLOUT, EPOLLPRI, EPOLLRDHUP, F_GETFD, FD_CLOEXEC};
+    use static_assertions::assert_impl_all;
 
-use crate::reactor::{epoll::{Epoll, to_epoll_events}, interest::Interest};
-
+    use crate::reactor::{
+        epoll::{Epoll, from_epoll_event, to_epoll_events},
+        interest::Interest,
+    };
 
     #[test]
-    fn test_epoll_creation(){
+    fn test_epoll_creation() {
         let epoll = Epoll::new().unwrap();
-        assert!(epoll.fd.as_raw_fd()>=0);
+        assert!(epoll.fd.as_raw_fd() >= 0);
 
-        let flags = unsafe {
-            libc::fcntl(epoll.fd.as_raw_fd(), F_GETFD)
-        };
-        assert_ne!(flags,-1);
+        let flags = unsafe { libc::fcntl(epoll.fd.as_raw_fd(), F_GETFD) };
+        assert_ne!(flags, -1);
 
-        let enabled =(flags & FD_CLOEXEC)!=0;
+        let enabled = (flags & FD_CLOEXEC) != 0;
 
         assert!(enabled)
     }
@@ -83,16 +96,14 @@ use crate::reactor::{epoll::{Epoll, to_epoll_events}, interest::Interest};
     #[test]
     fn test_independent_epoll_instances() {
         let e1 = Epoll::new().unwrap();
-        let e2= Epoll::new().unwrap();
+        let e2 = Epoll::new().unwrap();
 
-        assert_ne!(e1.fd.as_raw_fd(),e2.fd.as_raw_fd());
+        assert_ne!(e1.fd.as_raw_fd(), e2.fd.as_raw_fd());
 
         drop(e1);
 
-        let flags = unsafe {
-            libc::fcntl(e2.fd.as_raw_fd(), F_GETFD)
-        };
-        assert_ne!(flags,-1);
+        let flags = unsafe { libc::fcntl(e2.fd.as_raw_fd(), F_GETFD) };
+        assert_ne!(flags, -1);
     }
 
     #[test]
@@ -104,7 +115,7 @@ use crate::reactor::{epoll::{Epoll, to_epoll_events}, interest::Interest};
     fn test_add_valid_fd() {
         let e = Epoll::new().unwrap();
 
-        let (sock1,_sock2)=UnixStream::pair().unwrap();
+        let (sock1, _sock2) = UnixStream::pair().unwrap();
 
         e.add(sock1.as_fd(), EPOLLIN as u32, 42).unwrap();
     }
@@ -112,26 +123,190 @@ use crate::reactor::{epoll::{Epoll, to_epoll_events}, interest::Interest};
     #[test]
     fn test_readable_to_epoll_events() {
         let interest = Interest::READABLE;
-        let x=to_epoll_events(interest);
+        let x = to_epoll_events(interest);
 
-        assert_eq!(x,EPOLLIN as u32)
+        assert_eq!(x, EPOLLIN as u32)
     }
 
     #[test]
     fn test_writable_to_epoll_events() {
         let interest = Interest::WRITABLE;
-        let x=to_epoll_events(interest);
+        let x = to_epoll_events(interest);
 
-        assert_eq!(x,EPOLLOUT as u32)
+        assert_eq!(x, EPOLLOUT as u32)
     }
 
     #[test]
     fn test_combined_to_epoll_events() {
-        let readable =Interest::READABLE;
+        let readable = Interest::READABLE;
         let writable = Interest::WRITABLE;
         let combined = readable | writable;
-        let x= to_epoll_events(combined);
+        let x = to_epoll_events(combined);
         let y = EPOLLIN | EPOLLOUT;
-        assert_eq!(x,y as u32);
+        assert_eq!(x, y as u32);
+    }
+
+    #[test]
+    fn test_epoll_event_readable() {
+        let event = libc::epoll_event {
+            events: EPOLLIN as u32,
+            u64: 42,
+        };
+
+        let e = from_epoll_event(event);
+        assert!(e.is_readable());
+        assert_eq!(e.token(), 42);
+
+        assert!(!e.is_error());
+        assert!(!e.is_writable());
+        assert!(!e.is_hangup());
+    }
+
+    #[test]
+    fn test_epoll_event_writable() {
+        let event = libc::epoll_event {
+            events: EPOLLOUT as u32,
+            u64: 42,
+        };
+
+        let e = from_epoll_event(event);
+        assert!(!e.is_readable());
+        assert_eq!(e.token(), 42);
+
+        assert!(!e.is_error());
+        assert!(e.is_writable());
+        assert!(!e.is_hangup());
+    }
+
+    #[test]
+    fn test_epoll_event_error() {
+        let event = libc::epoll_event {
+            events: EPOLLERR as u32,
+            u64: 42,
+        };
+
+        let e = from_epoll_event(event);
+        assert!(!e.is_readable());
+        assert_eq!(e.token(), 42);
+
+        assert!(e.is_error());
+        assert!(!e.is_writable());
+        assert!(!e.is_hangup());
+    }
+
+    #[test]
+    fn test_epoll_event_hangup() {
+        let event = libc::epoll_event {
+            events: EPOLLHUP as u32,
+            u64: 42,
+        };
+
+        let e = from_epoll_event(event);
+        assert!(!e.is_readable());
+        assert_eq!(e.token(), 42);
+
+        assert!(!e.is_error());
+        assert!(!e.is_writable());
+        assert!(e.is_hangup());
+    }
+
+    #[test]
+    fn test_epoll_event_combined() {
+        let event = libc::epoll_event {
+            events: EPOLLIN as u32 | EPOLLOUT as u32 | EPOLLHUP as u32,
+            u64: 42,
+        };
+
+        let e = from_epoll_event(event);
+        assert!(e.is_readable());
+        assert_eq!(e.token(), 42);
+
+        assert!(!e.is_error());
+        assert!(e.is_writable());
+        assert!(e.is_hangup());
+    }
+
+    #[test]
+    fn test_epoll_event_empty() {
+        let event = libc::epoll_event { events: 0, u64: 42 };
+
+        let e = from_epoll_event(event);
+        assert!(!e.is_readable());
+        assert_eq!(e.token(), 42);
+
+        assert!(!e.is_error());
+        assert!(!e.is_writable());
+        assert!(!e.is_hangup());
+    }
+
+    #[test]
+    fn test_epoll_event_unsupported_flags() {
+        let event = libc::epoll_event {
+            events: (EPOLLPRI | EPOLLRDHUP) as u32,
+            u64: 42,
+        };
+
+        let e = from_epoll_event(event);
+        assert!(!e.is_readable());
+        assert_eq!(e.token(), 42);
+
+        assert!(!e.is_error());
+        assert!(!e.is_writable());
+        assert!(!e.is_hangup());
+
+        let event = libc::epoll_event {
+            events: (EPOLLPRI | EPOLLRDHUP | EPOLLIN) as u32,
+            u64: 42,
+        };
+
+        let e = from_epoll_event(event);
+        assert!(e.is_readable());
+        assert_eq!(e.token(), 42);
+
+        assert!(!e.is_error());
+        assert!(!e.is_writable());
+        assert!(!e.is_hangup());
+    }
+
+    #[test]
+    fn test_epoll_event_token_preservation() {
+        let event = libc::epoll_event {
+            events: EPOLLIN as u32,
+            u64: u64::MIN,
+        };
+
+        let e = from_epoll_event(event);
+        assert!(e.is_readable());
+        assert_eq!(e.token(), u64::MIN);
+
+        assert!(!e.is_error());
+        assert!(!e.is_writable());
+        assert!(!e.is_hangup());
+
+        let event = libc::epoll_event {
+            events: EPOLLIN as u32,
+            u64: u64::MAX,
+        };
+
+        let e = from_epoll_event(event);
+        assert!(e.is_readable());
+        assert_eq!(e.token(), u64::MAX);
+
+        assert!(!e.is_error());
+        assert!(!e.is_writable());
+        assert!(!e.is_hangup());
+
+        let event = libc::epoll_event {
+            events: EPOLLIN as u32,
+            u64: (u32::MAX) as u64 + 1,
+        };
+
+        let e = from_epoll_event(event);
+        assert!(e.is_readable());
+        assert_eq!(e.token(), (u32::MAX) as u64 + 1);
+
+        assert!(!e.is_error());
+        assert!(!e.is_writable());
+        assert!(!e.is_hangup());
     }
 }

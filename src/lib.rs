@@ -153,13 +153,13 @@
 extern crate self as moxie_runtime;
 
 mod executor;
+#[cfg(target_os = "linux")]
+mod reactor;
 mod runtime;
 mod scheduler;
 mod task;
 mod waker;
 mod worker;
-#[cfg(target_os = "linux")]
-mod reactor;
 
 pub use moxie_macros::main;
 pub use moxie_macros::test;
