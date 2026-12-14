@@ -158,6 +158,8 @@ mod scheduler;
 mod task;
 mod waker;
 mod worker;
+#[cfg(target_os = "linux")]
+mod reactor;
 
 pub use moxie_macros::main;
 pub use moxie_macros::test;

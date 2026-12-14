@@ -21,6 +21,8 @@ exclude = ["tests/macro_fixtures.rs"]
 
 [dependencies]
 moxie-macros = { package = "moxie-runtime-macros", path = "moxie-macros", version = "0.1.0" }
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
 
 [dev-dependencies]
 static_assertions = "1.1.0"
