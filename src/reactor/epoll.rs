@@ -1,6 +1,8 @@
 use std::{
     io,
+    mem::MaybeUninit,
     os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd},
+    time::Duration,
 };
 
 use libc::{
@@ -12,6 +14,11 @@ use crate::reactor::{event::Event, interest::Interest};
 
 pub(crate) struct Epoll {
     fd: OwnedFd,
+}
+
+pub(crate) struct EventBuffer {
+    raw_events: Vec<MaybeUninit<libc::epoll_event>>,
+    len: usize,
 }
 
 const fn to_epoll_events(interest: Interest) -> u32 {
@@ -34,6 +41,66 @@ const fn from_epoll_event(event: libc::epoll_event) -> Event {
 
     let token = event.u64;
     Event::new(token, readable, writable, error, hangup)
+}
+
+fn to_epoll_timeout(timeout: Option<Duration>) -> io::Result<i32> {
+    if let None = timeout {
+        return Ok(-1);
+    }
+    let t = timeout.unwrap();
+    if t.is_zero() {
+        return Ok(0);
+    }
+    let nano = t.as_nanos();
+    let milli = nano.div_ceil(1_000_000);
+    if milli > i32::MAX as u128 {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    Ok(milli as i32)
+}
+
+impl EventBuffer {
+    pub(crate) fn new(capacity: usize) -> io::Result<Self> {
+        if capacity == 0 {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        if capacity > i32::MAX as usize / size_of::<libc::epoll_event>() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let mut v = Vec::with_capacity(capacity);
+        v.resize_with(capacity, MaybeUninit::uninit);
+
+        Ok(Self {
+            raw_events: v,
+            len: 0,
+        })
+    }
+
+    pub(crate) fn capacity(&self) -> usize {
+        self.raw_events.len()
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.len
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.len = 0;
+    }
+
+    pub(crate) fn iter(&self) -> impl Iterator<Item = Event> + '_ {
+        self.raw_events[..self.len].iter().map(|slot| {
+            // SAFETY: All slots within 0..self.len contain
+            // initialized native events. epoll_event is Copy,
+            // so reading it repeatedly is safe.
+            let event = unsafe { slot.assume_init_read() };
+            from_epoll_event(event)
+        })
+    }
 }
 
 impl Epoll {
@@ -138,8 +205,8 @@ mod tests {
     };
 
     use libc::{
-        EEXIST, EINVAL, ENOENT, ENONET, EPERM, EPOLLERR, EPOLLHUP, EPOLLIN, EPOLLOUT, EPOLLPRI,
-        EPOLLRDHUP, F_GETFD, FD_CLOEXEC,
+        EEXIST, EINVAL, ENOENT, EPERM, EPOLLERR, EPOLLHUP, EPOLLIN, EPOLLOUT, EPOLLPRI, EPOLLRDHUP,
+        F_GETFD, FD_CLOEXEC,
     };
     use static_assertions::assert_impl_all;
 
@@ -527,6 +594,100 @@ mod tests {
         e.modify(sock1.as_fd(), Interest::WRITABLE | Interest::READABLE, 44)
             .unwrap();
         drop(e);
+
+        sock1
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .unwrap();
+
+        sock2.write_all(b"HELLO").unwrap();
+
+        let mut buf = [0_u8; 5];
+        sock1.read_exact(&mut buf).unwrap();
+
+        assert_eq!(&buf, b"HELLO");
+    }
+
+    #[test]
+    fn test_delete_registered_fd() {
+        let e = Epoll::new().unwrap();
+
+        let (sock1, _sock2) = UnixStream::pair().unwrap();
+        e.add(sock1.as_fd(), Interest::READABLE, 42).unwrap();
+        e.delete(sock1.as_fd()).unwrap();
+    }
+
+    #[test]
+    fn test_delete_unregistered_fd() {
+        let e = Epoll::new().unwrap();
+
+        let (sock1, _sock2) = UnixStream::pair().unwrap();
+        let err = e.delete(sock1.as_fd()).unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(ENOENT))
+    }
+
+    #[test]
+    fn test_delete_same_fd_twice() {
+        let e = Epoll::new().unwrap();
+
+        let (sock1, _sock2) = UnixStream::pair().unwrap();
+        e.add(sock1.as_fd(), Interest::READABLE, 42).unwrap();
+        e.delete(sock1.as_fd()).unwrap();
+
+        let err = e.delete(sock1.as_fd()).unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(ENOENT))
+    }
+
+    #[test]
+    fn test_add_after_delete() {
+        let e = Epoll::new().unwrap();
+
+        let (sock1, _sock2) = UnixStream::pair().unwrap();
+        e.add(sock1.as_fd(), Interest::READABLE, 42).unwrap();
+        e.delete(sock1.as_fd()).unwrap();
+
+        e.add(sock1.as_fd(), Interest::WRITABLE, 99).unwrap();
+    }
+
+    #[test]
+    fn test_delete_one_of_multiple_fds() {
+        let e = Epoll::new().unwrap();
+
+        let (sock1, _sock11) = UnixStream::pair().unwrap();
+        let (sock2, _sock22) = UnixStream::pair().unwrap();
+        let (sock3, _sock33) = UnixStream::pair().unwrap();
+
+        e.add(sock1.as_fd(), Interest::READABLE, 1).unwrap();
+        e.add(sock2.as_fd(), Interest::READABLE, 2).unwrap();
+        e.add(sock3.as_fd(), Interest::READABLE, 3).unwrap();
+
+        e.delete(sock2.as_fd()).unwrap();
+
+        e.modify(sock1.as_fd(), Interest::WRITABLE, 1).unwrap();
+        e.modify(sock3.as_fd(), Interest::WRITABLE, 1).unwrap();
+        let err = e.modify(sock2.as_fd(), Interest::WRITABLE, 1).unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(ENOENT))
+    }
+
+    #[test]
+    fn test_modify_after_delete() {
+        let e = Epoll::new().unwrap();
+
+        let (sock1, _sock2) = UnixStream::pair().unwrap();
+        e.add(sock1.as_fd(), Interest::READABLE, 42).unwrap();
+        e.delete(sock1.as_fd()).unwrap();
+
+        let err = e.modify(sock1.as_fd(), Interest::WRITABLE, 1).unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(ENOENT))
+    }
+
+    #[test]
+    fn test_delete_preserves_fd_ownership() {
+        let e = Epoll::new().unwrap();
+
+        let (mut sock1, mut sock2) = UnixStream::pair().unwrap();
+        e.add(sock1.as_fd(), Interest::READABLE, 42).unwrap();
+
+        e.delete(sock1.as_fd()).unwrap();
 
         sock1
             .set_read_timeout(Some(Duration::from_secs(1)))
