@@ -116,8 +116,8 @@ mod tests {
     };
 
     use libc::{
-        EEXIST, EINVAL, EPERM, EPOLLERR, EPOLLHUP, EPOLLIN, EPOLLOUT, EPOLLPRI, EPOLLRDHUP,
-        F_GETFD, FD_CLOEXEC,
+        EEXIST, EINVAL, ENOENT, ENONET, EPERM, EPOLLERR, EPOLLHUP, EPOLLIN, EPOLLOUT, EPOLLPRI,
+        EPOLLRDHUP, F_GETFD, FD_CLOEXEC,
     };
     use static_assertions::assert_impl_all;
 
@@ -436,5 +436,85 @@ mod tests {
 
         let err = e.add(d, Interest::READABLE, 99).unwrap_err();
         assert_eq!(err.raw_os_error(), Some(EINVAL))
+    }
+
+    #[test]
+    fn test_modify_readable_to_writable() {
+        let e = Epoll::new().unwrap();
+
+        let (sock1, _sock2) = UnixStream::pair().unwrap();
+
+        e.add(sock1.as_fd(), Interest::READABLE, 42).unwrap();
+
+        e.modify(sock1.as_fd(), Interest::WRITABLE, 42).unwrap();
+    }
+
+    #[test]
+    fn test_modify_combined_interests() {
+        let e = Epoll::new().unwrap();
+
+        let (sock1, _sock2) = UnixStream::pair().unwrap();
+
+        e.add(sock1.as_fd(), Interest::READABLE, 42).unwrap();
+
+        e.modify(sock1.as_fd(), Interest::WRITABLE | Interest::READABLE, 42)
+            .unwrap();
+    }
+
+    #[test]
+    fn test_modify_token() {
+        let e = Epoll::new().unwrap();
+
+        let (sock1, _sock2) = UnixStream::pair().unwrap();
+
+        e.add(sock1.as_fd(), Interest::READABLE, 42).unwrap();
+
+        e.modify(sock1.as_fd(), Interest::READABLE, 99).unwrap();
+    }
+
+    #[test]
+    fn test_modify_multiple_times() {
+        let e = Epoll::new().unwrap();
+
+        let (sock1, _sock2) = UnixStream::pair().unwrap();
+
+        e.add(sock1.as_fd(), Interest::READABLE, 42).unwrap();
+
+        e.modify(sock1.as_fd(), Interest::WRITABLE, 43).unwrap();
+        e.modify(sock1.as_fd(), Interest::WRITABLE | Interest::READABLE, 44)
+            .unwrap();
+        e.modify(sock1.as_fd(), Interest::READABLE, 45).unwrap();
+    }
+
+    #[test]
+    fn test_modify_unregistered_fd() {
+        let e = Epoll::new().unwrap();
+
+        let (sock1, _sock2) = UnixStream::pair().unwrap();
+        let err = e.modify(sock1.as_fd(), Interest::READABLE, 42).unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(ENOENT))
+    }
+
+    #[test]
+    fn test_modify_preserves_fd_ownership() {
+        let e = Epoll::new().unwrap();
+
+        let (mut sock1, mut sock2) = UnixStream::pair().unwrap();
+        e.add(sock1.as_fd(), Interest::READABLE, 42).unwrap();
+
+        e.modify(sock1.as_fd(), Interest::WRITABLE | Interest::READABLE, 44)
+            .unwrap();
+        drop(e);
+
+        sock1
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .unwrap();
+
+        sock2.write_all(b"HELLO").unwrap();
+
+        let mut buf = [0_u8; 5];
+        sock1.read_exact(&mut buf).unwrap();
+
+        assert_eq!(&buf, b"HELLO");
     }
 }
