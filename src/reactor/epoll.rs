@@ -50,9 +50,9 @@ impl Epoll {
 
     pub(crate) fn add(&self, fd: BorrowedFd<'_>, interest: Interest, token: u64) -> io::Result<()> {
         let bitmask = to_epoll_events(interest);
-        let mut event = libc::epoll_event{
-            events:bitmask,
-            u64: token
+        let mut event = libc::epoll_event {
+            events: bitmask,
+            u64: token,
         };
 
         // SAFETY: self.fd is an OwnedFd and fd is a BorrowedFd,
@@ -76,12 +76,19 @@ impl Epoll {
 
 #[cfg(test)]
 mod tests {
-    use std::os::{
-        fd::{AsFd, AsRawFd},
-        unix::net::UnixStream,
+    use std::{
+        io::{Read, Write},
+        os::{
+            fd::{AsFd, AsRawFd},
+            unix::net::UnixStream,
+        },
+        time::Duration,
     };
 
-    use libc::{EPOLLERR, EPOLLHUP, EPOLLIN, EPOLLOUT, EPOLLPRI, EPOLLRDHUP, F_GETFD, FD_CLOEXEC};
+    use libc::{
+        EEXIST, EINVAL, EPERM, EPOLLERR, EPOLLHUP, EPOLLIN, EPOLLOUT, EPOLLPRI, EPOLLRDHUP,
+        F_GETFD, FD_CLOEXEC,
+    };
     use static_assertions::assert_impl_all;
 
     use crate::reactor::{
@@ -317,5 +324,87 @@ mod tests {
         assert!(!e.is_error());
         assert!(!e.is_writable());
         assert!(!e.is_hangup());
+    }
+
+    #[test]
+    fn test_add_writable_interest() {
+        let e = Epoll::new().unwrap();
+
+        let (sock1, _sock2) = UnixStream::pair().unwrap();
+
+        e.add(sock1.as_fd(), Interest::WRITABLE, 42).unwrap();
+    }
+
+    #[test]
+    fn test_add_combined_interests() {
+        let e = Epoll::new().unwrap();
+
+        let (sock1, _sock2) = UnixStream::pair().unwrap();
+
+        e.add(sock1.as_fd(), Interest::WRITABLE | Interest::READABLE, 42)
+            .unwrap();
+    }
+
+    #[test]
+    fn test_add_duplicate_fd() {
+        let e = Epoll::new().unwrap();
+
+        let (sock1, _sock2) = UnixStream::pair().unwrap();
+
+        e.add(sock1.as_fd(), Interest::READABLE, 42).unwrap();
+        let err = e.add(sock1.as_fd(), Interest::WRITABLE, 99).unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(EEXIST))
+    }
+
+    #[test]
+    fn test_add_unsupported_fd() {
+        let e = Epoll::new().unwrap();
+        let file = std::fs::File::open(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml")).unwrap();
+        let err = e.add(file.as_fd(), Interest::READABLE, 99).unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(EPERM))
+    }
+
+    #[test]
+    fn test_add_multiple_fds() {
+        let e = Epoll::new().unwrap();
+
+        let (sock1, _sock11) = UnixStream::pair().unwrap();
+        let (sock2, _sock22) = UnixStream::pair().unwrap();
+        let (sock3, _sock33) = UnixStream::pair().unwrap();
+
+        e.add(sock1.as_fd(), Interest::READABLE, 1).unwrap();
+        e.add(sock2.as_fd(), Interest::WRITABLE, 2).unwrap();
+        e.add(sock3.as_fd(), Interest::WRITABLE | Interest::READABLE, 3)
+            .unwrap();
+    }
+
+    #[test]
+    fn test_add_preserves_fd_ownership() {
+        let e = Epoll::new().unwrap();
+
+        let (mut sock1, mut sock2) = UnixStream::pair().unwrap();
+
+        e.add(sock1.as_fd(), Interest::READABLE, 42).unwrap();
+        drop(e);
+
+        sock2.write_all(b"HELLO").unwrap();
+
+        sock1
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .unwrap();
+
+        let mut buf = [0_u8; 5];
+        sock1.read_exact(&mut buf).unwrap();
+
+        assert_eq!(&buf, b"HELLO");
+    }
+
+    #[test]
+    fn test_add_self_registration() {
+        let e = Epoll::new().unwrap();
+        let d = e.fd.as_fd();
+
+        let err = e.add(d, Interest::READABLE, 99).unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(EINVAL))
     }
 }
