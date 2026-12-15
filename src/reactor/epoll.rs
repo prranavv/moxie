@@ -48,8 +48,17 @@ impl Epoll {
         Ok(Self { fd: owned })
     }
 
-    pub(crate) fn add(&self, fd: BorrowedFd<'_>, events: u32, token: u64) -> io::Result<()> {
-        let mut event = libc::epoll_event { events, u64: token };
+    pub(crate) fn add(&self, fd: BorrowedFd<'_>, interest: Interest, token: u64) -> io::Result<()> {
+        let bitmask = to_epoll_events(interest);
+        let mut event = libc::epoll_event{
+            events:bitmask,
+            u64: token
+        };
+
+        // SAFETY: self.fd is an OwnedFd and fd is a BorrowedFd,
+        // ensuring both descriptors remain valid during the call.
+        // event is initialized and its pointer is valid for the
+        // duration of the syscall.
         let result = unsafe {
             libc::epoll_ctl(
                 self.fd.as_raw_fd(),
@@ -117,7 +126,7 @@ mod tests {
 
         let (sock1, _sock2) = UnixStream::pair().unwrap();
 
-        e.add(sock1.as_fd(), EPOLLIN as u32, 42).unwrap();
+        e.add(sock1.as_fd(), Interest::READABLE, 42).unwrap();
     }
 
     #[test]
