@@ -3,7 +3,7 @@ use std::{
     os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd},
 };
 
-use libc::{EPOLL_CLOEXEC, EPOLL_CTL_ADD, EPOLLERR, EPOLLHUP, EPOLLIN, EPOLLOUT};
+use libc::{EPOLL_CLOEXEC, EPOLL_CTL_ADD, EPOLL_CTL_MOD, EPOLLERR, EPOLLHUP, EPOLLIN, EPOLLOUT};
 
 use crate::reactor::{event::Event, interest::Interest};
 
@@ -63,6 +63,36 @@ impl Epoll {
             libc::epoll_ctl(
                 self.fd.as_raw_fd(),
                 EPOLL_CTL_ADD,
+                fd.as_raw_fd(),
+                &mut event,
+            )
+        };
+        if result == -1 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn modify(
+        &self,
+        fd: BorrowedFd<'_>,
+        interest: Interest,
+        token: u64,
+    ) -> io::Result<()> {
+        let bitmask = to_epoll_events(interest);
+        let mut event = libc::epoll_event {
+            events: bitmask,
+            u64: token,
+        };
+
+        // SAFETY: self.fd is an OwnedFd and fd is a BorrowedFd,
+        // ensuring both descriptors remain valid during the call.
+        // event is initialized and its pointer is valid for the
+        // duration of the syscall.
+        let result = unsafe {
+            libc::epoll_ctl(
+                self.fd.as_raw_fd(),
+                EPOLL_CTL_MOD,
                 fd.as_raw_fd(),
                 &mut event,
             )
