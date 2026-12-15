@@ -1,13 +1,9 @@
 use std::{
-    io,
-    mem::MaybeUninit,
-    os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd},
-    time::Duration,
+    io, mem::MaybeUninit, os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd}, time::{Duration, Instant},
 };
 
 use libc::{
-    EPOLL_CLOEXEC, EPOLL_CTL_ADD, EPOLL_CTL_DEL, EPOLL_CTL_MOD, EPOLLERR, EPOLLHUP, EPOLLIN,
-    EPOLLOUT,
+    EINTR, ENOENT, EPOLL_CLOEXEC, EPOLL_CTL_ADD, EPOLL_CTL_DEL, EPOLL_CTL_MOD, EPOLLERR, EPOLLHUP, EPOLLIN, EPOLLOUT,
 };
 
 use crate::reactor::{event::Event, interest::Interest};
@@ -190,6 +186,54 @@ impl Epoll {
             return Err(io::Error::last_os_error());
         }
         Ok(())
+    }
+
+    pub(crate) fn wait(
+        &self,
+        buffer: &mut EventBuffer,
+        timeout: Option<Duration>,
+    ) -> io::Result<usize> {
+        buffer.clear();
+
+        let mut t = to_epoll_timeout(timeout)?;
+
+        let start = Instant::now();
+
+        let ptr = buffer.raw_events.as_mut_ptr().cast::<libc::epoll_event>();
+        let max_event_count = buffer.capacity() as i32;
+
+        loop {
+            // SAFETY:
+            // - self.fd owns a valid epoll descriptor.
+            // - ptr points to writable storage for max_event_count events.
+            // - MaybeUninit<epoll_event> has the same size and alignment
+            //   as epoll_event.
+            // - The mutable buffer borrow prevents conflicting access
+            //   during the syscall.
+            let result = unsafe {
+                libc::epoll_wait(self.fd.as_raw_fd(), ptr, max_event_count, t)
+            };
+            if result == -1 {
+                let err = io::Error::last_os_error();
+                let e = err.raw_os_error();
+                if matches!(e, Some(EINTR)) {
+                    if let Some(duration) = timeout {
+                        let remaining = duration.saturating_sub(start.elapsed());
+
+                        if remaining.is_zero() {
+                            return Ok(0);
+                        }
+
+                        t = to_epoll_timeout(Some(remaining))?;
+                    }
+
+                    continue;
+                }
+                return Err(err);
+            }
+            buffer.len=result as usize;
+            return Ok(result as usize)
+        }
     }
 }
 
