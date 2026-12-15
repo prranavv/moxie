@@ -3,7 +3,10 @@ use std::{
     os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd},
 };
 
-use libc::{EPOLL_CLOEXEC, EPOLL_CTL_ADD, EPOLL_CTL_MOD, EPOLLERR, EPOLLHUP, EPOLLIN, EPOLLOUT};
+use libc::{
+    EPOLL_CLOEXEC, EPOLL_CTL_ADD, EPOLL_CTL_DEL, EPOLL_CTL_MOD, EPOLLERR, EPOLLHUP, EPOLLIN,
+    EPOLLOUT,
+};
 
 use crate::reactor::{event::Event, interest::Interest};
 
@@ -95,6 +98,25 @@ impl Epoll {
                 EPOLL_CTL_MOD,
                 fd.as_raw_fd(),
                 &mut event,
+            )
+        };
+        if result == -1 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn delete(&self, fd: BorrowedFd<'_>) -> io::Result<()> {
+        // SAFETY: self.fd is an OwnedFd and fd is a BorrowedFd,
+        // ensuring both descriptors remain valid during the call.
+        // EPOLL_CTL_DEL ignores the event argument, so passing
+        // a null pointer is permitted on modern Linux.
+        let result = unsafe {
+            libc::epoll_ctl(
+                self.fd.as_raw_fd(),
+                EPOLL_CTL_DEL,
+                fd.as_raw_fd(),
+                std::ptr::null_mut(),
             )
         };
         if result == -1 {
