@@ -1,9 +1,13 @@
 use std::{
-    io, mem::MaybeUninit, os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd}, time::{Duration, Instant},
+    io,
+    mem::MaybeUninit,
+    os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd},
+    time::{Duration, Instant},
 };
 
 use libc::{
-    EINTR, ENOENT, EPOLL_CLOEXEC, EPOLL_CTL_ADD, EPOLL_CTL_DEL, EPOLL_CTL_MOD, EPOLLERR, EPOLLHUP, EPOLLIN, EPOLLOUT,
+    EINTR, EPOLL_CLOEXEC, EPOLL_CTL_ADD, EPOLL_CTL_DEL, EPOLL_CTL_MOD, EPOLLERR, EPOLLHUP, EPOLLIN,
+    EPOLLOUT,
 };
 
 use crate::reactor::{event::Event, interest::Interest};
@@ -210,9 +214,7 @@ impl Epoll {
             //   as epoll_event.
             // - The mutable buffer borrow prevents conflicting access
             //   during the syscall.
-            let result = unsafe {
-                libc::epoll_wait(self.fd.as_raw_fd(), ptr, max_event_count, t)
-            };
+            let result = unsafe { libc::epoll_wait(self.fd.as_raw_fd(), ptr, max_event_count, t) };
             if result == -1 {
                 let err = io::Error::last_os_error();
                 let e = err.raw_os_error();
@@ -231,8 +233,8 @@ impl Epoll {
                 }
                 return Err(err);
             }
-            buffer.len=result as usize;
-            return Ok(result as usize)
+            buffer.len = result as usize;
+            return Ok(result as usize);
         }
     }
 }
@@ -240,7 +242,8 @@ impl Epoll {
 #[cfg(test)]
 mod tests {
     use std::{
-        io::{Read, Write},
+        io::{self, Read, Write},
+        ops::Div,
         os::{
             fd::{AsFd, AsRawFd},
             unix::net::UnixStream,
@@ -255,7 +258,8 @@ mod tests {
     use static_assertions::assert_impl_all;
 
     use crate::reactor::{
-        epoll::{Epoll, from_epoll_event, to_epoll_events},
+        epoll::{Epoll, EventBuffer, from_epoll_event, to_epoll_events},
+        event::Event,
         interest::Interest,
     };
 
@@ -743,5 +747,288 @@ mod tests {
         sock1.read_exact(&mut buf).unwrap();
 
         assert_eq!(&buf, b"HELLO");
+    }
+
+    #[test]
+    fn test_event_buffer_new() {
+        let ev = EventBuffer::new(8).unwrap();
+
+        assert_eq!(ev.capacity(), 8);
+        assert_eq!(ev.len(), 0);
+        assert!(ev.is_empty());
+        assert_eq!(ev.raw_events.len(), 8)
+    }
+
+    #[test]
+    fn test_event_buffer_zero_capacity() {
+        let err = EventBuffer::new(0).err().unwrap();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn test_event_buffer_excessive_capacity() {
+        let capacity = size_of::<libc::epoll_event>();
+        let size = i32::MAX.div(capacity as i32);
+        let input = size + 1;
+
+        let ev = EventBuffer::new(input as usize).err().unwrap();
+        assert_eq!(ev.kind(), io::ErrorKind::InvalidInput)
+    }
+
+    #[test]
+    fn test_event_buffer_single_slot() {
+        let ev = EventBuffer::new(1).unwrap();
+        assert_eq!(ev.capacity(), 1);
+        assert_eq!(ev.len(), 0);
+        assert!(ev.is_empty());
+        assert_eq!(ev.raw_events.len(), 1);
+    }
+
+    #[test]
+    fn test_event_buffer_empty_iteration() {
+        let ev = EventBuffer::new(8).unwrap();
+        let mut iter = ev.iter();
+        let next = iter.next();
+        assert_eq!(next, None);
+        assert_eq!(iter.count(), 0);
+    }
+
+    #[test]
+    fn test_event_buffer_initialized_iteration() {
+        let mut ev = EventBuffer::new(2).unwrap();
+
+        ev.raw_events[0].write(libc::epoll_event {
+            events: EPOLLIN as u32,
+            u64: 42,
+        });
+        ev.raw_events[1].write(libc::epoll_event {
+            events: EPOLLOUT as u32,
+            u64: 99,
+        });
+
+        ev.len = 2;
+
+        let mut iter = ev.iter();
+        let first = iter.next().unwrap();
+        assert_eq!(first.token(), 42);
+        assert!(first.is_readable());
+        assert!(!first.is_error());
+        assert!(!first.is_writable());
+        assert!(!first.is_hangup());
+
+        let second = iter.next().unwrap();
+        assert_eq!(second.token(), 99);
+        assert!(second.is_writable());
+        assert!(!second.is_error());
+        assert!(!second.is_readable());
+        assert!(!second.is_hangup());
+
+        let third = iter.next();
+        assert_eq!(third, None);
+    }
+
+    #[test]
+    fn test_event_buffer_partial_iteration() {
+        let mut ev = EventBuffer::new(8).unwrap();
+        ev.raw_events[0].write(libc::epoll_event {
+            events: EPOLLIN as u32,
+            u64: 42,
+        });
+        ev.raw_events[1].write(libc::epoll_event {
+            events: EPOLLOUT as u32,
+            u64: 99,
+        });
+
+        ev.len = 2;
+
+        let mut iter = ev.iter();
+        let first = iter.next().unwrap();
+        assert_eq!(first.token(), 42);
+        assert!(first.is_readable());
+        assert!(!first.is_error());
+        assert!(!first.is_writable());
+        assert!(!first.is_hangup());
+
+        let second = iter.next().unwrap();
+        assert_eq!(second.token(), 99);
+        assert!(second.is_writable());
+        assert!(!second.is_error());
+        assert!(!second.is_readable());
+        assert!(!second.is_hangup());
+
+        let third = iter.next();
+        assert_eq!(third, None);
+
+        assert_eq!(ev.iter().count(), 2);
+        assert_eq!(ev.capacity(), 8);
+        assert_eq!(ev.len(), 2);
+    }
+
+    #[test]
+    fn test_event_buffer_repeated_iteration() {
+        let mut ev = EventBuffer::new(4).unwrap();
+        ev.raw_events[0].write(libc::epoll_event {
+            events: EPOLLIN as u32,
+            u64: 42,
+        });
+        ev.raw_events[1].write(libc::epoll_event {
+            events: EPOLLOUT as u32,
+            u64: 99,
+        });
+
+        ev.len = 2;
+
+        let v = ev.iter().collect::<Vec<Event>>();
+        let v2 = ev.iter().collect::<Vec<Event>>();
+        assert_eq!(v, v2);
+        assert_eq!(v.len(), 2);
+        assert_eq!(v2.len(), 2);
+        assert_eq!(ev.capacity(), 4);
+        assert_eq!(ev.len(), 2);
+    }
+
+    #[test]
+    fn test_event_buffer_clear_preserves_storage() {
+        let mut ev = EventBuffer::new(4).unwrap();
+        ev.raw_events[0].write(libc::epoll_event {
+            events: EPOLLIN as u32,
+            u64: 42,
+        });
+        ev.raw_events[1].write(libc::epoll_event {
+            events: EPOLLOUT as u32,
+            u64: 99,
+        });
+
+        ev.len = 2;
+
+        let cap = ev.capacity();
+        let allocation_cap = ev.raw_events.capacity();
+        let ptr = ev.raw_events.as_ptr();
+
+        ev.clear();
+
+        assert_eq!(ev.len(), 0);
+        assert!(ev.is_empty());
+        assert_eq!(ev.capacity(), 4);
+        assert_eq!(ev.capacity(), cap);
+
+        assert_eq!(ev.raw_events.capacity(), allocation_cap);
+        assert_eq!(ev.raw_events.as_ptr(), ptr);
+    }
+
+    #[test]
+    fn test_event_buffer_clear_invalidates_events() {
+        let mut ev = EventBuffer::new(4).unwrap();
+        ev.raw_events[0].write(libc::epoll_event {
+            events: EPOLLIN as u32,
+            u64: 42,
+        });
+        ev.raw_events[1].write(libc::epoll_event {
+            events: EPOLLOUT as u32,
+            u64: 99,
+        });
+
+        ev.len = 2;
+
+        let v = ev.iter().collect::<Vec<Event>>();
+        let v2 = ev.iter().collect::<Vec<Event>>();
+        assert_eq!(v, v2);
+        assert_eq!(v.len(), 2);
+        assert_eq!(v2.len(), 2);
+        assert_eq!(ev.capacity(), 4);
+        assert_eq!(ev.len(), 2);
+
+        ev.clear();
+
+        let x = ev.iter().next();
+        assert_eq!(x, None);
+
+        assert_eq!(ev.iter().count(), 0);
+
+        assert_eq!(ev.len(), 0);
+        assert!(ev.is_empty());
+        assert_eq!(ev.capacity(), 4);
+    }
+
+    #[test]
+    fn test_event_buffer_reuse_across_waits() {
+        let mut ev = EventBuffer::new(4).unwrap();
+        let epoll = Epoll::new().unwrap();
+
+        let (sock1, _sock11) = UnixStream::pair().unwrap();
+        let (sock2, _sock22) = UnixStream::pair().unwrap();
+
+        let cap = ev.capacity();
+        let allocation_cap = ev.raw_events.capacity();
+        let ptr = ev.raw_events.as_ptr();
+
+        epoll.add(sock1.as_fd(), Interest::WRITABLE, 42).unwrap();
+        let result = epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
+        assert_eq!(result, 1);
+        assert_eq!(ev.len(), 1);
+
+        let event = ev.iter().next().unwrap();
+        assert_eq!(event.token(), 42);
+        assert!(event.is_writable());
+
+        epoll.delete(sock1.as_fd()).unwrap();
+
+        epoll.add(sock2.as_fd(), Interest::WRITABLE, 99).unwrap();
+        let result = epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
+        assert_eq!(result, 1);
+
+        assert_eq!(ev.len(), 1);
+
+        let event = ev.iter().next().unwrap();
+        assert_eq!(event.token(), 99);
+        assert!(event.is_writable());
+
+        epoll.delete(sock2.as_fd()).unwrap();
+
+        let result = epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
+        assert_eq!(result, 0);
+        assert_eq!(ev.len(), 0);
+        assert!(ev.is_empty());
+        assert_eq!(ev.iter().next(), None);
+        assert_eq!(ev.capacity(), cap);
+        assert_eq!(ev.capacity(), 4);
+
+        assert_eq!(ev.raw_events.as_ptr(), ptr);
+        assert_eq!(ev.raw_events.capacity(), allocation_cap);
+    }
+
+    #[test]
+    fn test_failed_wait_invalidates_events() {
+        let mut ev = EventBuffer::new(4).unwrap();
+        let epoll = Epoll::new().unwrap();
+
+        let (sock1, _sock11) = UnixStream::pair().unwrap();
+
+        let cap = ev.capacity();
+        let allocation_cap = ev.raw_events.capacity();
+        let ptr = ev.raw_events.as_ptr();
+
+        epoll.add(sock1.as_fd(), Interest::WRITABLE, 42).unwrap();
+
+        let result = epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
+        assert_eq!(result, 1);
+
+        assert_eq!(ev.len(), 1);
+
+        let event = ev.iter().next().unwrap();
+        assert_eq!(event.token(), 42);
+        assert!(event.is_writable());
+
+        let err = epoll.wait(&mut ev, Some(Duration::MAX)).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+
+        assert_eq!(ev.len(), 0);
+        assert!(ev.is_empty());
+        assert_eq!(ev.iter().next(), None);
+
+        assert_eq!(ev.capacity(), cap);
+        assert_eq!(ev.capacity(), 4);
+        assert_eq!(ev.raw_events.as_ptr(), ptr);
+        assert_eq!(ev.raw_events.capacity(), allocation_cap);
     }
 }
