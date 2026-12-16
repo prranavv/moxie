@@ -32,7 +32,7 @@ mod tests {
         sync::atomic::{AtomicU64, Ordering},
     };
 
-    use static_assertions::{assert_impl_all, assert_not_impl_all, assert_not_impl_any};
+    use static_assertions::{assert_impl_all, assert_not_impl_any};
 
     use crate::reactor::{token::Token, token_allocator::TokenAllocator};
 
