@@ -16,6 +16,14 @@ pub(crate) struct Epoll {
     fd: OwnedFd,
 }
 
+/// Reusable storage for events returned by epoll_wait.
+///
+/// Invariants:
+/// - raw_events.len() is non-zero.
+/// - raw_events.len() is within the supported epoll event limit.
+/// - len <= raw_events.len().
+/// - Every slot in raw_events[0..len] is initialized.
+/// - Slots outside the initialized prefix must not be read.
 pub(crate) struct EventBuffer {
     raw_events: Vec<MaybeUninit<libc::epoll_event>>,
     len: usize,
@@ -44,7 +52,7 @@ const fn from_epoll_event(event: libc::epoll_event) -> Event {
 }
 
 fn to_epoll_timeout(timeout: Option<Duration>) -> io::Result<i32> {
-    if let None = timeout {
+    if timeout.is_none() {
         return Ok(-1);
     }
     let t = timeout.unwrap();

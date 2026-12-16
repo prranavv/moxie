@@ -173,10 +173,10 @@ mod tests {
         const IS_HANGUP: bool = EVENT.is_hangup();
 
         assert_eq!(T1, 42);
-        assert!(IS_READABLE);
-        assert!(!IS_WRITABLE);
-        assert!(IS_ERROR);
-        assert!(!IS_HANGUP);
+        const { assert!(IS_READABLE) };
+        const { assert!(!IS_WRITABLE) };
+        const { assert!(IS_ERROR) };
+        const { assert!(!IS_HANGUP) };
     }
 
     #[test]
