@@ -1031,4 +1031,262 @@ mod tests {
         assert_eq!(ev.raw_events.as_ptr(), ptr);
         assert_eq!(ev.raw_events.capacity(), allocation_cap);
     }
+
+    #[test]
+    fn test_wait_readable_event() {
+        let mut ev = EventBuffer::new(4).unwrap();
+        let epoll = Epoll::new().unwrap();
+
+        let (sock1,mut sock11) = UnixStream::pair().unwrap();
+
+        epoll.add(sock1.as_fd(), Interest::READABLE, 42).unwrap();
+
+        sock11.write_all(b"HELLO").unwrap();
+
+        let result = epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
+        assert_eq!(result, 1);
+
+        assert_eq!(ev.len(), 1);
+
+        let mut iter = ev.iter();
+        let event = iter.next().unwrap();
+        assert_eq!(event.token(), 42);
+        assert!(event.is_readable());
+        assert!(!event.is_writable());
+        assert!(!event.is_hangup());
+        assert!(!event.is_error());
+
+        let next = iter.next();
+        assert_eq!(next,None);
+    }
+
+    #[test]
+    fn test_wait_writable_event() {
+        let mut ev = EventBuffer::new(4).unwrap();
+        let epoll = Epoll::new().unwrap();
+
+        let (sock1,_sock11) = UnixStream::pair().unwrap();
+
+        epoll.add(sock1.as_fd(), Interest::WRITABLE, 42).unwrap();
+
+
+        let result = epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
+        assert_eq!(result, 1);
+
+        assert_eq!(ev.len(), 1);
+
+        let mut iter = ev.iter();
+        let event = iter.next().unwrap();
+        assert_eq!(event.token(), 42);
+        assert!(!event.is_readable());
+        assert!(event.is_writable());
+        assert!(!event.is_hangup());
+        assert!(!event.is_error());
+
+        let next = iter.next();
+        assert_eq!(next,None);
+    }
+
+    #[test]
+    fn test_wait_combined_readiness() {
+        let mut ev = EventBuffer::new(4).unwrap();
+        let epoll = Epoll::new().unwrap();
+
+        let (sock1,mut sock11) = UnixStream::pair().unwrap();
+
+        epoll.add(sock1.as_fd(), Interest::WRITABLE | Interest::READABLE, 42).unwrap();
+
+        sock11.write_all(b"HELLO").unwrap();
+        let result = epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
+
+        assert_eq!(result, 1);
+
+        assert_eq!(ev.len(), 1);
+
+        let mut iter = ev.iter();
+        let event = iter.next().unwrap();
+        assert_eq!(event.token(), 42);
+        assert!(event.is_readable());
+        assert!(event.is_writable());
+        assert!(!event.is_hangup());
+        assert!(!event.is_error());
+
+        let next = iter.next();
+        assert_eq!(next,None);
+    }
+
+    #[test]
+    fn test_wait_no_readable_event() {
+        let mut ev = EventBuffer::new(4).unwrap();
+        let epoll = Epoll::new().unwrap();
+
+        let (sock1,_sock11) = UnixStream::pair().unwrap();
+
+        epoll.add(sock1.as_fd(), Interest::READABLE, 42).unwrap();
+        let result = epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
+
+        assert_eq!(result, 0);
+
+        assert_eq!(ev.len(), 0);
+        assert!(ev.is_empty());
+        let mut iter = ev.iter();
+        let next = iter.next();
+        assert_eq!(next,None);
+    }
+
+    #[test]
+    fn test_wait_readable_persists() {
+        let mut ev = EventBuffer::new(4).unwrap();
+        let epoll = Epoll::new().unwrap();
+
+        let (sock1,mut sock11) = UnixStream::pair().unwrap();
+
+        epoll.add(sock1.as_fd(), Interest::READABLE, 42).unwrap();
+        sock11.write_all(b"HELLO").unwrap();
+        let result = epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
+
+        assert_eq!(result, 1);
+
+        assert_eq!(ev.len(), 1);
+
+        let mut iter = ev.iter();
+        let event = iter.next().unwrap();
+        assert_eq!(event.token(), 42);
+        assert!(event.is_readable());
+        assert!(!event.is_writable());
+        assert!(!event.is_hangup());
+        assert!(!event.is_error());
+
+        let next = iter.next();
+        assert_eq!(next,None);
+        drop(iter);
+
+        let result = epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
+        assert_eq!(result, 1);
+
+        assert_eq!(ev.len(), 1);
+
+        let mut iter = ev.iter();
+        let event = iter.next().unwrap();
+        assert_eq!(event.token(), 42);
+        assert!(event.is_readable());
+        assert!(!event.is_writable());
+        assert!(!event.is_hangup());
+        assert!(!event.is_error());
+
+        let next = iter.next();
+        assert_eq!(next,None);
+        drop(iter);
+
+        let result = epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
+        assert_eq!(result, 1);
+
+        assert_eq!(ev.len(), 1);
+
+        let mut iter = ev.iter();
+        let event = iter.next().unwrap();
+        assert_eq!(event.token(), 42);
+        assert!(event.is_readable());
+        assert!(!event.is_writable());
+        assert!(!event.is_hangup());
+        assert!(!event.is_error());
+
+        let next = iter.next();
+        assert_eq!(next,None);
+        drop(iter);
+    }
+
+    #[test]
+    fn test_wait_readable_disappears_after_read() {
+        let mut ev = EventBuffer::new(4).unwrap();
+        let epoll = Epoll::new().unwrap();
+
+        let (mut sock1,mut sock11) = UnixStream::pair().unwrap();
+
+        epoll.add(sock1.as_fd(), Interest::READABLE, 42).unwrap();
+
+        sock11.write_all(b"HELLO").unwrap();
+        let result = epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
+
+        assert_eq!(result, 1);
+
+        assert_eq!(ev.len(), 1);
+
+        let mut iter = ev.iter();
+        let event = iter.next().unwrap();
+        assert_eq!(event.token(), 42);
+        assert!(event.is_readable());
+        assert!(!event.is_writable());
+        assert!(!event.is_hangup());
+        assert!(!event.is_error());
+
+        drop(iter);
+
+        sock1.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+
+        let mut buf = [0_u8;5];
+        sock1.read_exact(&mut buf).unwrap();
+
+        assert_eq!(&buf,b"HELLO");
+
+        let result = epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
+
+        assert_eq!(result, 0);
+
+        assert_eq!(ev.len(), 0);
+        assert!(ev.is_empty());
+        assert_eq!(ev.iter().next(), None);
+    }
+
+    #[test]
+    fn test_wait_hangup_event() {
+        let mut ev = EventBuffer::new(4).unwrap();
+        let epoll = Epoll::new().unwrap();
+
+        let (sock1,sock11) = UnixStream::pair().unwrap();
+
+        epoll.add(sock1.as_fd(), Interest::READABLE, 42).unwrap();
+
+        drop(sock11);
+
+        let result=epoll.wait(&mut  ev, Some(Duration::from_secs(1))).unwrap();
+
+        assert_eq!(result, 1);
+
+        assert_eq!(ev.len(), 1);
+
+        let mut iter = ev.iter();
+        let event = iter.next().unwrap();
+        assert_eq!(event.token(), 42);
+        assert!(event.is_readable());
+        assert!(!event.is_writable());
+        assert!(event.is_hangup());
+        assert!(!event.is_error());
+        assert_eq!(iter.next(),None)
+    }
+
+    #[test]
+    fn test_wait_error_event() {
+        let mut ev = EventBuffer::new(4).unwrap();
+        let epoll = Epoll::new().unwrap();
+
+        let (reader, writer) = std::io::pipe().unwrap();
+        epoll.add(writer.as_fd(), Interest::WRITABLE, 42).unwrap();
+        drop(reader);
+
+        let result=epoll.wait(&mut  ev, Some(Duration::from_secs(1))).unwrap();
+
+        assert_eq!(result, 1);
+
+        assert_eq!(ev.len(), 1);
+
+        let mut iter = ev.iter();
+        let event = iter.next().unwrap();
+        assert_eq!(event.token(), 42);
+        assert!(!event.is_readable());
+        assert!(event.is_writable());
+        assert!(!event.is_hangup());
+        assert!(event.is_error());
+        assert_eq!(iter.next(),None)
+    }
 }
