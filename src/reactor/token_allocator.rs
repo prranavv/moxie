@@ -22,6 +22,13 @@ impl TokenAllocator {
             .map_err(|_| io::Error::other("Token space exhausted"))?;
         Ok(Token::from_raw(result))
     }
+
+    #[cfg(test)]
+    pub(crate) const fn exhausted_for_test() -> Self {
+        Self {
+            next: AtomicU64::new(u64::MAX),
+        }
+    }
 }
 
 #[cfg(test)]
