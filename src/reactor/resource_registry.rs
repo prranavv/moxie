@@ -6,7 +6,9 @@ use std::{
     io,
 };
 
-use crate::reactor::{interest::Interest, resource_entry::ResourceEntry, token::Token};
+use crate::reactor::{
+    interest::Interest, readiness::Readiness, resource_entry::ResourceEntry, token::Token,
+};
 
 pub(crate) struct ResourceRegistry {
     entries: HashMap<Token, ResourceEntry>,
@@ -58,6 +60,24 @@ impl ResourceRegistry {
 
     pub(crate) fn contains(&self, token: Token) -> bool {
         self.entries.contains_key(&token)
+    }
+
+    pub(crate) fn add_readiness(&mut self, token: Token, readiness: Readiness) -> bool {
+        self.entries.get_mut(&token).map_or(false, |e| {
+            e.add_readiness(readiness);
+            true
+        })
+    }
+
+    pub(crate) fn readiness(&self, token: Token) -> Option<Readiness> {
+        self.entries.get(&token).map(|e| e.readiness())
+    }
+
+    pub(crate) fn clear_readiness(&mut self, token: Token, readiness: Readiness) -> bool {
+        self.entries.get_mut(&token).map_or(false, |e| {
+            e.clear_readiness(readiness);
+            true
+        })
     }
 }
 
