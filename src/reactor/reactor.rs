@@ -90,8 +90,9 @@ impl Reactor {
 #[cfg(test)]
 mod tests {
     use std::{
+        collections::HashSet,
         fs::File,
-        io::{self, Write},
+        io::{self, Read, Write},
         os::{
             fd::{AsFd, AsRawFd},
             unix::net::UnixStream,
@@ -280,6 +281,10 @@ mod tests {
         let (sock1, mut sock2) = UnixStream::pair().unwrap();
 
         let token = r1.register(sock1.as_fd(), Interest::WRITABLE).unwrap();
+        assert_eq!(
+            r1.lookup(token).unwrap(),
+            Some((sock1.as_raw_fd(), Interest::WRITABLE))
+        );
 
         let result = r1.epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
         assert_eq!(result, 1);
@@ -288,7 +293,7 @@ mod tests {
 
         let mut iter = ev.iter();
         let event = iter.next().unwrap();
-        assert_eq!(event.token(), 1);
+        assert_eq!(event.token(), token.as_raw());
         assert!(!event.is_readable());
         assert!(event.is_writable());
         assert!(!event.is_hangup());
@@ -297,6 +302,11 @@ mod tests {
 
         r1.reregister(sock1.as_fd(), Interest::READABLE, token)
             .unwrap();
+
+        assert_eq!(
+            r1.lookup(token).unwrap(),
+            Some((sock1.as_raw_fd(), Interest::READABLE))
+        );
 
         let result = r1.epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
         assert_eq!(result, 0);
@@ -318,6 +328,7 @@ mod tests {
         drop(iter);
 
         r1.deregister(sock1.as_fd(), token).unwrap();
+        assert!(r1.lookup(token).unwrap().is_none());
 
         let result = r1.epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
 
@@ -326,8 +337,17 @@ mod tests {
         assert!(ev.is_empty());
         assert_eq!(ev.iter().next(), None);
 
-        r1.register(sock1.as_fd(), Interest::WRITABLE | Interest::READABLE)
+        let token2 = r1
+            .register(sock1.as_fd(), Interest::WRITABLE | Interest::READABLE)
             .unwrap();
+
+        assert_ne!(token, token2);
+        assert!(r1.lookup(token).unwrap().is_none());
+
+        assert_eq!(
+            r1.lookup(token2).unwrap(),
+            Some((sock1.as_raw_fd(), Interest::WRITABLE | Interest::READABLE))
+        );
 
         let result = r1.epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
         assert_eq!(result, 1);
@@ -336,12 +356,24 @@ mod tests {
 
         let mut iter = ev.iter();
         let event = iter.next().unwrap();
-        assert_eq!(event.token(), 2);
+        assert_eq!(event.token(), token2.as_raw());
         assert!(event.is_readable());
         assert!(event.is_writable());
         assert!(!event.is_hangup());
         assert!(!event.is_error());
         drop(iter);
+
+        r1.deregister(sock1.as_fd(), token2).unwrap();
+
+        assert!(r1.lookup(token).unwrap().is_none());
+        assert!(r1.lookup(token2).unwrap().is_none());
+        assert!(r1.registry.lock().unwrap().is_empty());
+
+        let result = r1.epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
+
+        assert_eq!(result, 0);
+        assert!(ev.is_empty());
+        assert!(ev.iter().next().is_none());
     }
 
     #[test]
@@ -1286,5 +1318,374 @@ mod tests {
         assert_eq!(err.to_string(), "Resource registry mutex poisoned");
 
         assert!(r1.registry.is_poisoned());
+    }
+
+    #[test]
+    fn test_stale_event_after_deregistration() {
+        let r1 = Reactor::new().unwrap();
+        let mut ev = EventBuffer::new(4).unwrap();
+
+        let (sock1, _sock2) = UnixStream::pair().unwrap();
+
+        let token1 = r1.register(sock1.as_fd(), Interest::WRITABLE).unwrap();
+
+        let result = r1.epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
+
+        assert_eq!(result, 1);
+        assert_eq!(ev.len(), 1);
+
+        let event = ev.iter().next().unwrap();
+        assert_eq!(event.token(), token1.as_raw());
+        let result = r1.lookup(token1).unwrap();
+        assert_eq!(result, Some((sock1.as_raw_fd(), Interest::WRITABLE)));
+
+        r1.deregister(sock1.as_fd(), token1).unwrap();
+
+        let result = r1.lookup(Token::from_raw(event.token())).unwrap();
+        assert_eq!(result, None);
+
+        {
+            let registry = r1.registry.lock().unwrap();
+
+            assert_eq!(registry.len(), 0);
+        }
+    }
+
+    #[test]
+    fn test_stale_event_after_reregistration() {
+        let r1 = Reactor::new().unwrap();
+        let mut ev = EventBuffer::new(4).unwrap();
+
+        let (sock1, _sock2) = UnixStream::pair().unwrap();
+
+        let token1 = r1.register(sock1.as_fd(), Interest::WRITABLE).unwrap();
+
+        let result = r1.epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
+
+        assert_eq!(result, 1);
+        assert_eq!(ev.len(), 1);
+
+        let _event = ev.iter().next().unwrap();
+        r1.deregister(sock1.as_fd(), token1).unwrap();
+
+        let token2 = r1.register(sock1.as_fd(), Interest::WRITABLE).unwrap();
+        assert_ne!(token1, token2);
+
+        let result = r1.lookup(token2).unwrap();
+        assert_eq!(result, Some((sock1.as_raw_fd(), Interest::WRITABLE)));
+
+        let result = r1.epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
+
+        assert_eq!(result, 1);
+        assert_eq!(ev.len(), 1);
+
+        let event = ev.iter().next().unwrap();
+        assert_eq!(event.token(), token2.as_raw());
+
+        {
+            let registry = r1.registry.lock().unwrap();
+
+            assert_eq!(registry.len(), 1);
+            assert!(registry.contains(token2));
+
+            let entry = registry.get(token2).unwrap();
+
+            assert_eq!(entry.token(), token2);
+            assert_eq!(entry.fd(), sock1.as_raw_fd());
+            assert_eq!(entry.interest(), Interest::WRITABLE);
+        }
+    }
+
+    #[test]
+    fn test_reregister_with_stale_token() {
+        let r1 = Reactor::new().unwrap();
+        let mut ev = EventBuffer::new(4).unwrap();
+
+        let (sock1, _sock2) = UnixStream::pair().unwrap();
+
+        let token1 = r1.register(sock1.as_fd(), Interest::READABLE).unwrap();
+        r1.deregister(sock1.as_fd(), token1).unwrap();
+
+        let token2 = r1.register(sock1.as_fd(), Interest::WRITABLE).unwrap();
+        assert_ne!(token1, token2);
+
+        let err = r1
+            .reregister(sock1.as_fd(), Interest::READABLE, token1)
+            .unwrap_err();
+
+        assert_eq!(err.kind(), io::ErrorKind::NotFound.into());
+
+        let result = r1.lookup(token1).unwrap();
+        assert_eq!(result, None);
+
+        let result = r1.lookup(token2).unwrap();
+        assert_eq!(result, Some((sock1.as_raw_fd(), Interest::WRITABLE)));
+
+        let result = r1.epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
+
+        assert_eq!(result, 1);
+        assert_eq!(ev.len(), 1);
+
+        let event = ev.iter().next().unwrap();
+        assert_eq!(event.token(), token2.as_raw());
+
+        {
+            let registry = r1.registry.lock().unwrap();
+
+            assert_eq!(registry.len(), 1);
+            assert!(registry.contains(token2));
+
+            let entry = registry.get(token2).unwrap();
+
+            assert_eq!(entry.token(), token2);
+            assert_eq!(entry.fd(), sock1.as_raw_fd());
+            assert_eq!(entry.interest(), Interest::WRITABLE);
+        }
+    }
+
+    #[test]
+    fn test_deregister_with_stale_token() {
+        let r1 = Reactor::new().unwrap();
+        let mut ev = EventBuffer::new(4).unwrap();
+
+        let (sock1, _sock2) = UnixStream::pair().unwrap();
+
+        let token1 = r1.register(sock1.as_fd(), Interest::WRITABLE).unwrap();
+        r1.deregister(sock1.as_fd(), token1).unwrap();
+
+        let token2 = r1.register(sock1.as_fd(), Interest::WRITABLE).unwrap();
+        assert_ne!(token1, token2);
+
+        let err = r1.deregister(sock1.as_fd(), token1).unwrap_err();
+
+        assert_eq!(err.kind(), io::ErrorKind::NotFound.into());
+
+        let result = r1.lookup(token1).unwrap();
+        assert_eq!(result, None);
+
+        let result = r1.lookup(token2).unwrap();
+        assert_eq!(result, Some((sock1.as_raw_fd(), Interest::WRITABLE)));
+
+        let result = r1.epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
+
+        assert_eq!(result, 1);
+        assert_eq!(ev.len(), 1);
+
+        let event = ev.iter().next().unwrap();
+        assert_eq!(event.token(), token2.as_raw());
+
+        {
+            let registry = r1.registry.lock().unwrap();
+
+            assert_eq!(registry.len(), 1);
+            assert!(registry.contains(token2));
+
+            let entry = registry.get(token2).unwrap();
+
+            assert_eq!(entry.token(), token2);
+            assert_eq!(entry.fd(), sock1.as_raw_fd());
+            assert_eq!(entry.interest(), Interest::WRITABLE);
+        }
+        assert!(event.is_writable());
+        assert!(!event.is_readable());
+        assert!(!event.is_error());
+        assert!(!event.is_hangup());
+    }
+
+    #[test]
+    fn test_mixed_valid_and_stale_events() {
+        let r1 = Reactor::new().unwrap();
+
+        let mut ev = EventBuffer::new(4).unwrap();
+        let (sock1, _sock2) = UnixStream::pair().unwrap();
+        let (sock11, _sock22) = UnixStream::pair().unwrap();
+        let (sock111, _sock222) = UnixStream::pair().unwrap();
+
+        let token1 = r1.register(sock1.as_fd(), Interest::WRITABLE).unwrap();
+
+        let token2 = r1.register(sock11.as_fd(), Interest::WRITABLE).unwrap();
+
+        let token3 = r1.register(sock111.as_fd(), Interest::WRITABLE).unwrap();
+
+        let result = r1.epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
+
+        assert_eq!(result, 3);
+        assert_eq!(ev.len(), 3);
+
+        r1.deregister(sock11.as_fd(), token2).unwrap();
+
+        let result = r1.lookup(token1).unwrap();
+        assert_eq!(result, Some((sock1.as_raw_fd(), Interest::WRITABLE)));
+
+        let result = r1.lookup(token2).unwrap();
+        assert_eq!(result, None);
+
+        let result = r1.lookup(token3).unwrap();
+        assert_eq!(result, Some((sock111.as_raw_fd(), Interest::WRITABLE)));
+
+        let mut valid_tokens = Vec::new();
+        let mut stale_tokens = Vec::new();
+
+        assert_eq!(ev.len(), 3);
+        for event in ev.iter() {
+            let token = Token::from_raw(event.token());
+
+            match r1.lookup(token).unwrap() {
+                Some(_) => valid_tokens.push(token.as_raw()),
+                None => stale_tokens.push(token.as_raw()),
+            }
+        }
+        valid_tokens.sort_unstable();
+
+        assert_eq!(valid_tokens, vec![token1.as_raw(), token3.as_raw()]);
+
+        assert_eq!(stale_tokens, vec![token2.as_raw()]);
+
+        let registry = r1.registry.lock().unwrap();
+        assert_eq!(registry.len(), 2);
+        assert!(!registry.contains(token2));
+    }
+
+    #[test]
+    fn test_independent_reactor_registries() {
+        let r1 = Reactor::new().unwrap();
+        let r2 = Reactor::new().unwrap();
+
+        let mut ev = EventBuffer::new(4).unwrap();
+        let (sock1, _sock2) = UnixStream::pair().unwrap();
+        let (sock11, _sock22) = UnixStream::pair().unwrap();
+
+        let token = r1.register(sock1.as_fd(), Interest::READABLE).unwrap();
+        assert_eq!(token.as_raw(), 1);
+
+        let token2 = r2.register(sock11.as_fd(), Interest::WRITABLE).unwrap();
+        assert_eq!(token2.as_raw(), 1);
+
+        let result = r1.lookup(token).unwrap();
+        assert_eq!(result, Some((sock1.as_raw_fd(), Interest::READABLE)));
+
+        let result = r2.lookup(token2).unwrap();
+        assert_eq!(result, Some((sock11.as_raw_fd(), Interest::WRITABLE)));
+
+        let result = r1.epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
+        assert_eq!(result, 0);
+
+        let result = r2.epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
+        assert_eq!(result, 1);
+
+        r1.reregister(sock1.as_fd(), Interest::WRITABLE, token)
+            .unwrap();
+
+        let result = r2.lookup(token2).unwrap();
+        assert_eq!(result, Some((sock11.as_raw_fd(), Interest::WRITABLE)));
+
+        r1.deregister(sock1.as_fd(), token).unwrap();
+
+        let result = r1.epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
+        assert_eq!(result, 0);
+
+        let result = r2.epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
+        assert_eq!(result, 1);
+
+        assert!(r1.lookup(token).unwrap().is_none());
+        assert!(r1.registry.lock().unwrap().is_empty());
+
+        assert_eq!(
+            r2.lookup(token2).unwrap(),
+            Some((sock11.as_raw_fd(), Interest::WRITABLE))
+        );
+
+        assert_eq!(r2.registry.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn test_repeated_registration_lifecycles() {
+        let r1 = Reactor::new().unwrap();
+        let mut ev = EventBuffer::new(4).unwrap();
+
+        let (sock1, _sock2) = UnixStream::pair().unwrap();
+
+        let mut tokens: HashSet<Token> = HashSet::new();
+
+        for _ in 0..100 {
+            // Register the descriptor.
+            let token = r1.register(sock1.as_fd(), Interest::WRITABLE).unwrap();
+
+            // Verify token uniqueness.
+            assert!(tokens.insert(token));
+
+            // Verify registry metadata.
+            assert_eq!(
+                r1.lookup(token).unwrap(),
+                Some((sock1.as_raw_fd(), Interest::WRITABLE))
+            );
+
+            assert_eq!(r1.registry.lock().unwrap().len(), 1);
+
+            // Verify kernel registration.
+            let result = r1.epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
+
+            assert_eq!(result, 1);
+            assert_eq!(ev.len(), 1);
+
+            let event = ev.iter().next().unwrap();
+
+            assert_eq!(event.token(), token.as_raw());
+            assert!(event.is_writable());
+            assert!(!event.is_readable());
+            assert!(!event.is_hangup());
+            assert!(!event.is_error());
+
+            // Deregister the descriptor.
+            r1.deregister(sock1.as_fd(), token).unwrap();
+
+            // Verify registry cleanup.
+            assert!(r1.lookup(token).unwrap().is_none());
+            assert!(r1.registry.lock().unwrap().is_empty());
+
+            // Verify kernel cleanup.
+            let result = r1.epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
+
+            assert_eq!(result, 0);
+            assert!(ev.is_empty());
+            assert!(ev.iter().next().is_none());
+        }
+
+        // Verify that all allocated tokens are unique.
+        assert_eq!(tokens.len(), 100);
+
+        // Verify that every previous token is stale.
+        for token in tokens {
+            assert!(r1.lookup(token).unwrap().is_none());
+        }
+
+        assert!(r1.registry.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn test_reactor_preserves_fd_ownership() {
+        let r1 = Reactor::new().unwrap();
+
+        let (mut sock1, mut sock2) = UnixStream::pair().unwrap();
+
+        let token = r1.register(sock1.as_fd(), Interest::READABLE).unwrap();
+
+        assert_eq!(
+            r1.lookup(token).unwrap(),
+            Some((sock1.as_raw_fd(), Interest::READABLE))
+        );
+
+        drop(r1);
+
+        sock1
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .unwrap();
+
+        sock2.write_all(b"HELLO").unwrap();
+
+        let mut buf = [0_u8; 5];
+        sock1.read_exact(&mut buf).unwrap();
+
+        assert_eq!(&buf, b"HELLO")
     }
 }
