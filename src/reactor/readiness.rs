@@ -78,7 +78,7 @@ mod tests {
 
     use static_assertions::assert_impl_all;
 
-    use crate::reactor::readiness::Readiness;
+    use crate::reactor::{event::Event, readiness::Readiness};
 
     #[test]
     fn test_readiness_empty() {
@@ -364,5 +364,88 @@ mod tests {
         let align = align_of::<Readiness>();
         assert_eq!(size, 1);
         assert_eq!(align, 1);
+    }
+
+    #[test]
+    fn test_readiness_from_event_all_combinations() {
+        for mask in 0_u8..16 {
+            let readable = (mask & 0b0001) != 0;
+            let writable = (mask & 0b0010) != 0;
+            let error = (mask & 0b0100) != 0;
+            let hangup = (mask & 0b1000) != 0;
+
+            let event = Event::new(42, readable, writable, error, hangup);
+
+            let readiness = Readiness::from_event(&event);
+
+            assert_eq!(readiness.is_empty(), mask == 0);
+            assert_eq!(readiness.is_readable(), readable);
+            assert_eq!(readiness.is_writable(), writable);
+            assert_eq!(readiness.is_error(), error);
+            assert_eq!(readiness.is_hangup(), hangup);
+
+            assert_eq!(readiness, Readiness(mask));
+
+            assert_eq!(event.token(), 42);
+            assert_eq!(event.is_readable(), readable);
+            assert_eq!(event.is_writable(), writable);
+            assert_eq!(event.is_error(), error);
+            assert_eq!(event.is_hangup(), hangup);
+        }
+    }
+
+    #[test]
+    fn test_readiness_from_event_token_independence() {
+        let tokens = [
+            u64::MIN,
+            1,
+            42,
+            u32::MAX as u64,
+            u32::MAX as u64 + 1,
+            u64::MAX,
+        ];
+
+        let expected = Readiness::READABLE.union(Readiness::ERROR);
+
+        for token in tokens {
+            let event = Event::new(token, true, false, true, false);
+
+            let readiness = Readiness::from_event(&event);
+
+            assert_eq!(readiness, expected);
+
+            assert!(!readiness.is_empty());
+            assert!(readiness.is_readable());
+            assert!(!readiness.is_writable());
+            assert!(readiness.is_error());
+            assert!(!readiness.is_hangup());
+
+            assert_eq!(event.token(), token);
+        }
+    }
+
+    #[test]
+    fn test_readiness_from_event_const_evaluation() {
+        const EMPTY_EVENT: Event = Event::new(42, false, false, false, false);
+
+        const COMBINED_EVENT: Event = Event::new(99, true, true, false, false);
+
+        const ALL_EVENT: Event = Event::new(u64::MAX, true, true, true, true);
+
+        const R1: Readiness = Readiness::from_event(&EMPTY_EVENT);
+        const R2: Readiness = Readiness::from_event(&COMBINED_EVENT);
+        const R3: Readiness = Readiness::from_event(&ALL_EVENT);
+
+        assert_eq!(R1, Readiness::EMPTY);
+
+        assert_eq!(R2, Readiness::READABLE.union(Readiness::WRITABLE));
+
+        assert_eq!(
+            R3,
+            Readiness::READABLE
+                .union(Readiness::WRITABLE)
+                .union(Readiness::ERROR)
+                .union(Readiness::HANGUP)
+        );
     }
 }
