@@ -47,9 +47,20 @@ impl Reactor {
         &self,
         fd: BorrowedFd<'_>,
         interest: Interest,
-        token: u64,
+        token: Token,
     ) -> io::Result<()> {
-        self.epoll.modify(fd, interest, token)
+        let mut lock = self
+            .registry
+            .lock()
+            .map_err(|_| io::Error::other("Resource registry mutex poisoned"))?;
+        let entry = lock.get(token).ok_or(io::ErrorKind::NotFound)?;
+        if entry.fd() != fd.as_raw_fd() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+
+        self.epoll.modify(fd, interest, token.as_raw())?;
+        lock.set_interest(token, interest)?;
+        Ok(())
     }
 
     pub(crate) fn deregister(&self, fd: BorrowedFd<'_>, token: Token) -> io::Result<()> {
@@ -152,12 +163,25 @@ mod tests {
         let mut ev = EventBuffer::new(4).unwrap();
         let (sock1, _sock2) = UnixStream::pair().unwrap();
 
-        r1.register(sock1.as_fd(), Interest::READABLE).unwrap();
+        let token = r1.register(sock1.as_fd(), Interest::READABLE).unwrap();
         let result = r1.epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
         assert_eq!(result, 0);
 
-        r1.reregister(sock1.as_fd(), Interest::WRITABLE, 99)
+        r1.reregister(sock1.as_fd(), Interest::WRITABLE, token)
             .unwrap();
+
+        {
+            let registry = r1.registry.lock().unwrap();
+
+            assert_eq!(registry.len(), 1);
+            assert!(registry.contains(token));
+
+            let entry = registry.get(token).unwrap();
+
+            assert_eq!(entry.token(), token);
+            assert_eq!(entry.fd(), sock1.as_raw_fd());
+            assert_eq!(entry.interest(), Interest::WRITABLE);
+        }
 
         let result = r1.epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
         assert_eq!(result, 1);
@@ -166,7 +190,7 @@ mod tests {
 
         let mut iter = ev.iter();
         let event = iter.next().unwrap();
-        assert_eq!(event.token(), 99);
+        assert_eq!(event.token(), token.as_raw());
         assert!(!event.is_readable());
         assert!(event.is_writable());
         assert!(!event.is_hangup());
@@ -232,9 +256,9 @@ mod tests {
         assert_eq!(err.raw_os_error(), Some(EEXIST));
 
         let err = r1
-            .reregister(sock3.as_fd(), Interest::WRITABLE, 44)
+            .reregister(sock3.as_fd(), Interest::WRITABLE, token)
             .unwrap_err();
-        assert_eq!(err.raw_os_error(), Some(ENOENT));
+        assert_eq!(err.raw_os_error(), None);
 
         let err = r1.deregister(sock3.as_fd(), token).unwrap_err();
         assert_eq!(err.raw_os_error(), None);
@@ -263,7 +287,7 @@ mod tests {
         assert!(!event.is_error());
         drop(iter);
 
-        r1.reregister(sock1.as_fd(), Interest::READABLE, 99)
+        r1.reregister(sock1.as_fd(), Interest::READABLE, token)
             .unwrap();
 
         let result = r1.epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
@@ -278,7 +302,7 @@ mod tests {
 
         let mut iter = ev.iter();
         let event = iter.next().unwrap();
-        assert_eq!(event.token(), 99);
+        assert_eq!(event.token(), token.as_raw());
         assert!(event.is_readable());
         assert!(!event.is_writable());
         assert!(!event.is_hangup());
@@ -746,5 +770,275 @@ mod tests {
         assert!(!event.is_hangup());
         assert!(!event.is_error());
         assert!(iter.next().is_none());
+    }
+
+    #[test]
+    fn test_reactor_reregister_combined_interest() {
+        let r1 = Reactor::new().unwrap();
+
+        let mut ev = EventBuffer::new(4).unwrap();
+        let (sock1, mut sock2) = UnixStream::pair().unwrap();
+
+        let token1 = r1.register(sock1.as_fd(), Interest::READABLE).unwrap();
+
+        sock2.write_all(b"HELLO").unwrap();
+
+        let result = r1.epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
+        assert_eq!(result, 1);
+
+        let mut iter = ev.iter();
+        let event = iter.next().unwrap();
+
+        assert!(event.is_readable());
+        assert!(!event.is_writable());
+        assert!(!event.is_hangup());
+        assert!(!event.is_error());
+        drop(iter);
+
+        r1.reregister(
+            sock1.as_fd(),
+            Interest::READABLE | Interest::WRITABLE,
+            token1,
+        )
+        .unwrap();
+
+        {
+            let registry = r1.registry.lock().unwrap();
+
+            assert_eq!(registry.len(), 1);
+            assert!(registry.contains(token1));
+
+            let entry = registry.get(token1).unwrap();
+
+            assert_eq!(entry.token(), token1);
+            assert_eq!(entry.fd(), sock1.as_raw_fd());
+            assert_eq!(entry.interest(), Interest::READABLE | Interest::WRITABLE);
+        }
+
+        let result = r1.epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
+        assert_eq!(result, 1);
+
+        let mut iter = ev.iter();
+        let event = iter.next().unwrap();
+
+        assert!(event.is_readable());
+        assert!(event.is_writable());
+        assert!(!event.is_hangup());
+        assert!(!event.is_error());
+    }
+
+    #[test]
+    fn test_reactor_reregister_same_interest() {
+        let r1 = Reactor::new().unwrap();
+
+        let mut ev = EventBuffer::new(4).unwrap();
+        let (sock1, _sock2) = UnixStream::pair().unwrap();
+
+        let token1 = r1.register(sock1.as_fd(), Interest::WRITABLE).unwrap();
+
+        let result = r1.epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
+        assert_eq!(result, 1);
+
+        let mut iter = ev.iter();
+        let event = iter.next().unwrap();
+
+        assert!(!event.is_readable());
+        assert!(event.is_writable());
+        assert!(!event.is_hangup());
+        assert!(!event.is_error());
+        drop(iter);
+
+        r1.reregister(sock1.as_fd(), Interest::WRITABLE, token1)
+            .unwrap();
+
+        {
+            let registry = r1.registry.lock().unwrap();
+
+            assert_eq!(registry.len(), 1);
+            assert!(registry.contains(token1));
+
+            let entry = registry.get(token1).unwrap();
+
+            assert_eq!(entry.token(), token1);
+            assert_eq!(entry.fd(), sock1.as_raw_fd());
+            assert_eq!(entry.interest(), Interest::WRITABLE);
+        }
+
+        let result = r1.epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
+        assert_eq!(result, 1);
+
+        let mut iter = ev.iter();
+        let event = iter.next().unwrap();
+
+        assert!(!event.is_readable());
+        assert!(event.is_writable());
+        assert!(!event.is_hangup());
+        assert!(!event.is_error());
+    }
+
+    #[test]
+    fn test_reactor_reregister_unknown_token() {
+        let r1 = Reactor::new().unwrap();
+
+        let mut ev = EventBuffer::new(4).unwrap();
+        let (sock1, _sock2) = UnixStream::pair().unwrap();
+
+        let token1 = r1.register(sock1.as_fd(), Interest::WRITABLE).unwrap();
+        let err = r1
+            .reregister(sock1.as_fd(), Interest::READABLE, Token::from_raw(99))
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
+
+        {
+            let registry = r1.registry.lock().unwrap();
+
+            assert_eq!(registry.len(), 1);
+            assert!(registry.contains(token1));
+
+            let entry = registry.get(token1).unwrap();
+
+            assert_eq!(entry.token(), token1);
+            assert_eq!(entry.fd(), sock1.as_raw_fd());
+            assert_eq!(entry.interest(), Interest::WRITABLE);
+        }
+
+        let result = r1.epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
+        assert_eq!(result, 1);
+
+        let mut iter = ev.iter();
+        let event = iter.next().unwrap();
+
+        assert!(!event.is_readable());
+        assert!(event.is_writable());
+        assert!(!event.is_hangup());
+        assert!(!event.is_error());
+    }
+
+    #[test]
+    fn test_reactor_reregister_descriptor_mismatch() {
+        let r1 = Reactor::new().unwrap();
+
+        let mut ev = EventBuffer::new(4).unwrap();
+        let (sock1, sock2) = UnixStream::pair().unwrap();
+
+        let token1 = r1.register(sock1.as_fd(), Interest::WRITABLE).unwrap();
+        let token2 = r1.register(sock2.as_fd(), Interest::WRITABLE).unwrap();
+
+        let err = r1
+            .reregister(sock2.as_fd(), Interest::READABLE, token1)
+            .unwrap_err();
+
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+
+        {
+            let registry = r1.registry.lock().unwrap();
+
+            assert_eq!(registry.len(), 2);
+            assert!(registry.contains(token1));
+            assert!(registry.contains(token2));
+
+            let entry = registry.get(token1).unwrap();
+
+            assert_eq!(entry.token(), token1);
+            assert_eq!(entry.fd(), sock1.as_raw_fd());
+            assert_eq!(entry.interest(), Interest::WRITABLE);
+
+            let entry = registry.get(token2).unwrap();
+
+            assert_eq!(entry.token(), token2);
+            assert_eq!(entry.fd(), sock2.as_raw_fd());
+            assert_eq!(entry.interest(), Interest::WRITABLE);
+        }
+
+        // Verify kernel state.
+        let result = r1.epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
+
+        assert_eq!(result, 2);
+        assert_eq!(ev.len(), 2);
+
+        let mut tokens = Vec::new();
+
+        for event in ev.iter() {
+            assert!(!event.is_readable());
+            assert!(event.is_writable());
+            assert!(!event.is_hangup());
+            assert!(!event.is_error());
+
+            tokens.push(event.token());
+        }
+
+        tokens.sort_unstable();
+        assert_eq!(tokens, vec![1, 2]);
+    }
+
+    #[test]
+    fn test_reactor_reregister_kernel_failure() {
+        let r1 = Reactor::new().unwrap();
+
+        let mut ev = EventBuffer::new(4).unwrap();
+        let (sock1, _sock2) = UnixStream::pair().unwrap();
+
+        let token1 = r1.register(sock1.as_fd(), Interest::WRITABLE).unwrap();
+        r1.epoll.delete(sock1.as_fd()).unwrap();
+
+        let err = r1
+            .reregister(sock1.as_fd(), Interest::READABLE, token1)
+            .unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(ENOENT));
+
+        {
+            let registry = r1.registry.lock().unwrap();
+
+            assert_eq!(registry.len(), 1);
+            assert!(registry.contains(token1));
+
+            let entry = registry.get(token1).unwrap();
+
+            assert_eq!(entry.token(), token1);
+            assert_eq!(entry.fd(), sock1.as_raw_fd());
+            assert_eq!(entry.interest(), Interest::WRITABLE);
+        }
+
+        let result = r1.epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
+        assert_eq!(result, 0);
+    }
+
+    #[test]
+    fn test_reactor_reregister_poisoned_registry() {
+        let r1 = Reactor::new().unwrap();
+
+        let mut ev = EventBuffer::new(4).unwrap();
+        let (sock1, _sock2) = UnixStream::pair().unwrap();
+
+        let token1 = r1.register(sock1.as_fd(), Interest::WRITABLE).unwrap();
+
+        let result = std::panic::catch_unwind(|| {
+            let _guard = r1.registry.lock().unwrap();
+            panic!("Intentional mutex poisoning");
+        });
+
+        assert!(result.is_err());
+        assert!(r1.registry.is_poisoned());
+
+        let err = r1
+            .reregister(sock1.as_fd(), Interest::READABLE, token1)
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Other);
+
+        assert_eq!(err.to_string(), "Resource registry mutex poisoned");
+
+        assert!(r1.registry.is_poisoned());
+
+        let result = r1.epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
+
+        assert_eq!(result, 1);
+
+        let mut iter = ev.iter();
+        let event = iter.next().unwrap();
+
+        assert!(!event.is_readable());
+        assert!(event.is_writable());
+        assert!(!event.is_hangup());
+        assert!(!event.is_error());
     }
 }
