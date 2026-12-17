@@ -1049,4 +1049,242 @@ mod tests {
         assert!(!event.is_hangup());
         assert!(!event.is_error());
     }
+
+    #[test]
+    fn test_reactor_lookup_existing() {
+        let r1 = Reactor::new().unwrap();
+
+        let (sock1, _sock2) = UnixStream::pair().unwrap();
+
+        let token1 = r1.register(sock1.as_fd(), Interest::WRITABLE).unwrap();
+
+        let result = r1.lookup(token1).unwrap();
+        assert_eq!(result, Some((sock1.as_raw_fd(), Interest::WRITABLE)));
+
+        {
+            let registry = r1.registry.lock().unwrap();
+
+            assert_eq!(registry.len(), 1);
+            assert!(registry.contains(token1));
+
+            let entry = registry.get(token1).unwrap();
+
+            assert_eq!(entry.token(), token1);
+            assert_eq!(entry.fd(), sock1.as_raw_fd());
+            assert_eq!(entry.interest(), Interest::WRITABLE);
+        }
+    }
+
+    #[test]
+    fn test_reactor_lookup_unknown_token() {
+        let r1 = Reactor::new().unwrap();
+
+        let (sock1, _sock2) = UnixStream::pair().unwrap();
+
+        let token1 = r1.register(sock1.as_fd(), Interest::WRITABLE).unwrap();
+
+        let result = r1.lookup(Token::from_raw(0)).unwrap();
+        assert_eq!(result, None);
+        let result = r1.lookup(Token::from_raw(99)).unwrap();
+        assert_eq!(result, None);
+        let result = r1.lookup(Token::from_raw(u64::MAX)).unwrap();
+        assert_eq!(result, None);
+
+        let result = r1.lookup(token1).unwrap();
+        assert_eq!(result, Some((sock1.as_raw_fd(), Interest::WRITABLE)));
+
+        {
+            let registry = r1.registry.lock().unwrap();
+
+            assert_eq!(registry.len(), 1);
+            assert!(registry.contains(token1));
+
+            let entry = registry.get(token1).unwrap();
+
+            assert_eq!(entry.token(), token1);
+            assert_eq!(entry.fd(), sock1.as_raw_fd());
+            assert_eq!(entry.interest(), Interest::WRITABLE);
+        }
+    }
+
+    #[test]
+    fn test_reactor_lookup_multiple() {
+        let r1 = Reactor::new().unwrap();
+
+        let (sock1, _sock2) = UnixStream::pair().unwrap();
+        let (sock11, _sock22) = UnixStream::pair().unwrap();
+        let (sock111, _sock222) = UnixStream::pair().unwrap();
+
+        let token1 = r1.register(sock1.as_fd(), Interest::READABLE).unwrap();
+        assert_eq!(token1.as_raw(), 1);
+
+        let token2 = r1.register(sock11.as_fd(), Interest::WRITABLE).unwrap();
+        assert_eq!(token2.as_raw(), 2);
+
+        let token3 = r1
+            .register(sock111.as_fd(), Interest::WRITABLE | Interest::READABLE)
+            .unwrap();
+        assert_eq!(token3.as_raw(), 3);
+
+        let result = r1.lookup(token1).unwrap();
+        assert_eq!(result, Some((sock1.as_raw_fd(), Interest::READABLE)));
+
+        let result = r1.lookup(token2).unwrap();
+        assert_eq!(result, Some((sock11.as_raw_fd(), Interest::WRITABLE)));
+
+        let result = r1.lookup(token3).unwrap();
+        assert_eq!(
+            result,
+            Some((sock111.as_raw_fd(), Interest::WRITABLE | Interest::READABLE))
+        );
+
+        {
+            let registry = r1.registry.lock().unwrap();
+
+            assert_eq!(registry.len(), 3);
+            assert!(registry.contains(token1));
+            assert!(registry.contains(token2));
+            assert!(registry.contains(token3));
+
+            let entry = registry.get(token1).unwrap();
+
+            assert_eq!(entry.token(), token1);
+            assert_eq!(entry.fd(), sock1.as_raw_fd());
+            assert_eq!(entry.interest(), Interest::READABLE);
+
+            let entry = registry.get(token2).unwrap();
+
+            assert_eq!(entry.token(), token2);
+            assert_eq!(entry.fd(), sock11.as_raw_fd());
+            assert_eq!(entry.interest(), Interest::WRITABLE);
+
+            let entry = registry.get(token3).unwrap();
+
+            assert_eq!(entry.token(), token3);
+            assert_eq!(entry.fd(), sock111.as_raw_fd());
+            assert_eq!(entry.interest(), Interest::READABLE | Interest::WRITABLE);
+        }
+    }
+
+    #[test]
+    fn test_reactor_lookup_after_reregister() {
+        let r1 = Reactor::new().unwrap();
+
+        let (sock1, _sock2) = UnixStream::pair().unwrap();
+
+        let token1 = r1.register(sock1.as_fd(), Interest::READABLE).unwrap();
+
+        let result = r1.lookup(token1).unwrap();
+        assert_eq!(result, Some((sock1.as_raw_fd(), Interest::READABLE)));
+
+        r1.reregister(sock1.as_fd(), Interest::WRITABLE, token1)
+            .unwrap();
+
+        let result = r1.lookup(token1).unwrap();
+        assert_eq!(result, Some((sock1.as_raw_fd(), Interest::WRITABLE)));
+
+        r1.reregister(
+            sock1.as_fd(),
+            Interest::WRITABLE | Interest::READABLE,
+            token1,
+        )
+        .unwrap();
+
+        let result = r1.lookup(token1).unwrap();
+        assert_eq!(
+            result,
+            Some((sock1.as_raw_fd(), Interest::WRITABLE | Interest::READABLE))
+        );
+
+        {
+            let registry = r1.registry.lock().unwrap();
+
+            assert_eq!(registry.len(), 1);
+            assert!(registry.contains(token1));
+
+            let entry = registry.get(token1).unwrap();
+
+            assert_eq!(entry.token(), token1);
+            assert_eq!(entry.fd(), sock1.as_raw_fd());
+            assert_eq!(entry.interest(), Interest::WRITABLE | Interest::READABLE);
+        }
+    }
+
+    #[test]
+    fn test_reactor_lookup_after_deregister() {
+        let r1 = Reactor::new().unwrap();
+
+        let (sock1, _sock2) = UnixStream::pair().unwrap();
+        let (sock11, _sock22) = UnixStream::pair().unwrap();
+
+        let token1 = r1.register(sock1.as_fd(), Interest::READABLE).unwrap();
+
+        let token2 = r1.register(sock11.as_fd(), Interest::WRITABLE).unwrap();
+
+        let result = r1.lookup(token1).unwrap();
+        assert_eq!(result, Some((sock1.as_raw_fd(), Interest::READABLE)));
+
+        let result = r1.lookup(token2).unwrap();
+        assert_eq!(result, Some((sock11.as_raw_fd(), Interest::WRITABLE)));
+
+        r1.deregister(sock1.as_fd(), token1).unwrap();
+
+        let result = r1.lookup(token1).unwrap();
+        assert_eq!(result, None);
+
+        let result = r1.lookup(token2).unwrap();
+        assert_eq!(result, Some((sock11.as_raw_fd(), Interest::WRITABLE)));
+
+        {
+            let registry = r1.registry.lock().unwrap();
+
+            assert_eq!(registry.len(), 1);
+            assert!(registry.contains(token2));
+
+            let entry = registry.get(token2).unwrap();
+
+            assert_eq!(entry.token(), token2);
+            assert_eq!(entry.fd(), sock11.as_raw_fd());
+            assert_eq!(entry.interest(), Interest::WRITABLE);
+        }
+
+        r1.deregister(sock11.as_fd(), token2).unwrap();
+
+        let result = r1.lookup(token1).unwrap();
+        assert_eq!(result, None);
+
+        let result = r1.lookup(token2).unwrap();
+        assert_eq!(result, None);
+    }
+
+    #[test]
+    fn test_reactor_lookup_poisoned_registry() {
+        let r1 = Reactor::new().unwrap();
+
+        let (sock1, _sock2) = UnixStream::pair().unwrap();
+
+        let token1 = r1.register(sock1.as_fd(), Interest::WRITABLE).unwrap();
+
+        let result = std::panic::catch_unwind(|| {
+            let _guard = r1.registry.lock().unwrap();
+            panic!("Intentional mutex poisoning");
+        });
+
+        assert!(result.is_err());
+        assert!(r1.registry.is_poisoned());
+
+        let err = r1.lookup(token1).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Other);
+
+        assert_eq!(err.to_string(), "Resource registry mutex poisoned");
+
+        assert!(r1.registry.is_poisoned());
+
+        let err = r1.lookup(Token::from_raw(111)).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Other);
+
+        assert_eq!(err.to_string(), "Resource registry mutex poisoned");
+
+        assert!(r1.registry.is_poisoned());
+    }
 }
