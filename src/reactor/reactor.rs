@@ -2,11 +2,17 @@ use std::{
     io,
     os::fd::{AsRawFd, BorrowedFd, RawFd},
     sync::Mutex,
+    time::Duration,
 };
 
 use crate::reactor::{
-    epoll::Epoll, interest::Interest, resource_entry::ResourceEntry,
-    resource_registry::ResourceRegistry, token::Token, token_allocator::TokenAllocator,
+    epoll::{Epoll, EventBuffer},
+    interest::Interest,
+    readiness::Readiness,
+    resource_entry::ResourceEntry,
+    resource_registry::ResourceRegistry,
+    token::Token,
+    token_allocator::TokenAllocator,
 };
 
 pub(crate) struct Reactor {
@@ -84,6 +90,50 @@ impl Reactor {
             .lock()
             .map_err(|_| io::Error::other("Resource registry mutex poisoned"))?;
         Ok(lock.get(token).map(|entry| (entry.fd(), entry.interest())))
+    }
+
+    pub(crate) fn process_events(&self, buffer: &EventBuffer) -> io::Result<usize> {
+        let mut lock = self
+            .registry
+            .lock()
+            .map_err(|_| io::Error::other("Resource registry mutex poisoned"))?;
+        let mut event_counter = 0;
+
+        let mut iter = buffer.iter();
+
+        while let Some(event) = iter.next() {
+            let token = Token::from_raw(event.token());
+            let readiness = Readiness::from_event(&event);
+            if lock.add_readiness(token, readiness) {
+                event_counter += 1;
+            }
+        }
+        Ok(event_counter)
+    }
+
+    pub(crate) fn poll(
+        &self,
+        buffer: &mut EventBuffer,
+        timeout: Option<Duration>,
+    ) -> io::Result<usize> {
+        self.epoll.wait(buffer, timeout)?;
+        self.process_events(buffer)
+    }
+
+    pub(crate) fn readiness(&self, token: Token) -> io::Result<Option<Readiness>> {
+        let lock = self
+            .registry
+            .lock()
+            .map_err(|_| io::Error::other("Resource registry mutex poisoned"))?;
+        Ok(lock.readiness(token))
+    }
+
+    pub(crate) fn clear_readiness(&self, token: Token, readiness: Readiness) -> io::Result<bool> {
+        let mut lock = self
+            .registry
+            .lock()
+            .map_err(|_| io::Error::other("Resource registry mutex poisoned"))?;
+        Ok(lock.clear_readiness(token, readiness))
     }
 }
 
