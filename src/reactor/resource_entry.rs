@@ -46,7 +46,7 @@ mod tests {
 
     use static_assertions::{assert_impl_all, assert_not_impl_any};
 
-    use crate::reactor::{interest::Interest, resource_entry::ResourceEntry, token::Token};
+    use crate::reactor::{interest::Interest, readiness::Readiness, resource_entry::ResourceEntry, token::Token};
 
     #[test]
     fn test_resource_entry_creation() {
@@ -125,5 +125,21 @@ mod tests {
     fn test_resource_entry_traits() {
         assert_impl_all!(ResourceEntry: Send, Sync );
         assert_not_impl_any!(ResourceEntry: Copy, Clone);
+    }
+
+    #[test]
+    fn test_resource_entry_initial_readiness(){
+        let re1 = ResourceEntry::new(Token::from_raw(1), 5, Interest::READABLE);
+        let re2 = ResourceEntry::new(Token::from_raw(2), 6, Interest::WRITABLE);
+        let re3 = ResourceEntry::new(Token::from_raw(3), 7, Interest::READABLE | Interest::WRITABLE);
+
+        assert_eq!(re1.readiness(),Readiness::EMPTY);
+        assert!(re1.readiness().is_empty());
+
+        assert_eq!(re2.readiness(),Readiness::EMPTY);
+        assert!(re2.readiness().is_empty());
+
+        assert_eq!(re3.readiness(),Readiness::EMPTY);
+        assert!(re3.readiness().is_empty());
     }
 }
