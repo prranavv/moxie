@@ -1,6 +1,6 @@
 use std::{
     io,
-    os::fd::{AsRawFd, BorrowedFd},
+    os::fd::{AsRawFd, BorrowedFd, RawFd},
     sync::Mutex,
 };
 
@@ -76,6 +76,14 @@ impl Reactor {
         let removed = lock.remove(token);
         debug_assert!(removed.is_some());
         Ok(())
+    }
+
+    pub(crate) fn lookup(&self, token: Token) -> io::Result<Option<(RawFd, Interest)>> {
+        let lock = self
+            .registry
+            .lock()
+            .map_err(|_| io::Error::other("Resource registry mutex poisoned"))?;
+        Ok(lock.get(token).map(|entry| (entry.fd(), entry.interest())))
     }
 }
 
