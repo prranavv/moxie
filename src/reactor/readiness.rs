@@ -3,6 +3,12 @@ use crate::reactor::event::Event;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Readiness(u8);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Direction {
+    Read,
+    Write,
+}
+
 impl Readiness {
     pub(crate) const EMPTY: Self = Self(0b0000_0000);
     pub(crate) const READABLE: Self = Self(0b0000_0001);
@@ -69,6 +75,19 @@ impl Readiness {
         }
 
         readiness
+    }
+}
+
+impl Direction {
+    pub(crate) const fn readiness_mask(self) -> Readiness {
+        match self {
+            Self::Read => Readiness::READABLE
+                .union(Readiness::ERROR)
+                .union(Readiness::HANGUP),
+            Self::Write => Readiness::WRITABLE
+                .union(Readiness::ERROR)
+                .union(Readiness::HANGUP),
+        }
     }
 }
 
