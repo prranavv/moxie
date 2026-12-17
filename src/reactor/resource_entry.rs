@@ -156,4 +156,186 @@ mod tests {
         assert_eq!(re3.readiness(), Readiness::EMPTY);
         assert!(re3.readiness().is_empty());
     }
+
+    #[test]
+    fn test_resource_entry_add_readiness() {
+        let mut re1 = ResourceEntry::new(Token::from_raw(1), 5, Interest::READABLE);
+        assert_eq!(re1.readiness(), Readiness::EMPTY);
+
+        re1.add_readiness(Readiness::READABLE);
+        assert!(re1.readiness().is_readable());
+
+        re1.add_readiness(Readiness::WRITABLE);
+        assert!(re1.readiness().is_readable());
+        assert!(re1.readiness().is_writable());
+
+        re1.add_readiness(Readiness::ERROR);
+        assert!(re1.readiness().is_readable());
+        assert!(re1.readiness().is_writable());
+        assert!(re1.readiness().is_error());
+
+        re1.add_readiness(Readiness::HANGUP);
+        assert!(re1.readiness().is_readable());
+        assert!(re1.readiness().is_writable());
+        assert!(re1.readiness().is_error());
+        assert!(re1.readiness().is_hangup());
+    }
+
+    #[test]
+    fn test_resource_entry_add_readiness_idempotence() {
+        let mut re1 = ResourceEntry::new(Token::from_raw(1), 5, Interest::READABLE);
+        assert_eq!(re1.readiness(), Readiness::EMPTY);
+
+        re1.add_readiness(Readiness::EMPTY);
+        assert_eq!(re1.readiness(), Readiness::EMPTY);
+
+        re1.add_readiness(Readiness::READABLE);
+        assert_eq!(re1.readiness(), Readiness::READABLE);
+
+        re1.add_readiness(Readiness::READABLE);
+        assert_eq!(re1.readiness(), Readiness::READABLE);
+
+        re1.add_readiness(Readiness::EMPTY);
+        assert_eq!(re1.readiness(), Readiness::READABLE);
+
+        re1.add_readiness(Readiness::WRITABLE);
+        assert_eq!(
+            re1.readiness(),
+            Readiness::READABLE.union(Readiness::WRITABLE)
+        );
+
+        re1.add_readiness(Readiness::READABLE);
+        re1.add_readiness(Readiness::WRITABLE);
+
+        assert_eq!(
+            re1.readiness(),
+            Readiness::READABLE.union(Readiness::WRITABLE)
+        );
+    }
+
+    #[test]
+    fn test_resource_entry_clear_readiness() {
+        let mut re1 = ResourceEntry::new(Token::from_raw(1), 5, Interest::READABLE);
+        assert_eq!(re1.readiness(), Readiness::EMPTY);
+        re1.add_readiness(Readiness::READABLE);
+        re1.add_readiness(Readiness::WRITABLE);
+        re1.add_readiness(Readiness::ERROR);
+        re1.add_readiness(Readiness::HANGUP);
+
+        assert_eq!(
+            re1.readiness(),
+            Readiness::READABLE
+                .union(Readiness::WRITABLE)
+                .union(Readiness::ERROR)
+                .union(Readiness::HANGUP)
+        );
+
+        re1.clear_readiness(Readiness::READABLE);
+
+        assert_eq!(
+            re1.readiness(),
+            Readiness::WRITABLE
+                .union(Readiness::ERROR)
+                .union(Readiness::HANGUP)
+        );
+
+        re1.clear_readiness(Readiness::WRITABLE);
+
+        assert_eq!(re1.readiness(), Readiness::ERROR.union(Readiness::HANGUP));
+
+        re1.clear_readiness(Readiness::ERROR);
+
+        assert_eq!(re1.readiness(), Readiness::HANGUP);
+
+        re1.clear_readiness(Readiness::HANGUP);
+
+        assert_eq!(re1.readiness(), Readiness::EMPTY);
+    }
+
+    #[test]
+    fn test_resource_entry_clear_readiness_idempotence() {
+        let mut re1 = ResourceEntry::new(
+            Token::from_raw(1),
+            5,
+            Interest::READABLE | Interest::WRITABLE,
+        );
+
+        let combined = Readiness::READABLE.union(Readiness::WRITABLE);
+
+        assert_eq!(re1.readiness(), Readiness::EMPTY);
+
+        re1.clear_readiness(Readiness::READABLE);
+        assert_eq!(re1.readiness(), Readiness::EMPTY);
+
+        re1.add_readiness(combined);
+        assert_eq!(re1.readiness(), combined);
+
+        re1.clear_readiness(Readiness::ERROR);
+        assert_eq!(re1.readiness(), combined);
+
+        re1.clear_readiness(Readiness::EMPTY);
+        assert_eq!(re1.readiness(), combined);
+
+        re1.clear_readiness(Readiness::READABLE);
+        assert_eq!(re1.readiness(), Readiness::WRITABLE);
+
+        re1.clear_readiness(Readiness::READABLE);
+        assert_eq!(re1.readiness(), Readiness::WRITABLE);
+
+        re1.clear_readiness(combined);
+        assert_eq!(re1.readiness(), Readiness::EMPTY);
+
+        re1.clear_readiness(Readiness::WRITABLE);
+        assert_eq!(re1.readiness(), Readiness::EMPTY);
+
+        assert!(re1.readiness().is_empty());
+    }
+
+    #[test]
+    fn test_resource_entry_readiness_preserves_metadata() {
+        let token = Token::from_raw(42);
+        let fd: RawFd = 5;
+        let interest = Interest::READABLE | Interest::WRITABLE;
+
+        let mut re1 = ResourceEntry::new(token, fd, interest);
+
+        re1.add_readiness(Readiness::READABLE);
+        assert_eq!(re1.readiness(), Readiness::READABLE);
+        assert_eq!(re1.token(), token);
+        assert_eq!(re1.fd(), fd);
+        assert_eq!(re1.interest(), interest);
+
+        re1.add_readiness(Readiness::WRITABLE);
+        assert_eq!(
+            re1.readiness(),
+            Readiness::READABLE.union(Readiness::WRITABLE)
+        );
+        assert_eq!(re1.token(), token);
+        assert_eq!(re1.fd(), fd);
+        assert_eq!(re1.interest(), interest);
+
+        re1.add_readiness(Readiness::ERROR);
+        assert_eq!(
+            re1.readiness(),
+            Readiness::READABLE
+                .union(Readiness::WRITABLE)
+                .union(Readiness::ERROR)
+        );
+        assert_eq!(re1.token(), token);
+        assert_eq!(re1.fd(), fd);
+        assert_eq!(re1.interest(), interest);
+
+        re1.clear_readiness(Readiness::READABLE);
+        assert_eq!(re1.readiness(), Readiness::WRITABLE.union(Readiness::ERROR));
+        assert_eq!(re1.token(), token);
+        assert_eq!(re1.fd(), fd);
+        assert_eq!(re1.interest(), interest);
+
+        re1.clear_readiness(Readiness::WRITABLE);
+        re1.clear_readiness(Readiness::ERROR);
+        assert_eq!(re1.readiness(), Readiness::EMPTY);
+        assert_eq!(re1.token(), token);
+        assert_eq!(re1.fd(), fd);
+        assert_eq!(re1.interest(), interest);
+    }
 }
