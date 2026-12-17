@@ -1,11 +1,12 @@
 use std::os::fd::RawFd;
 
-use crate::reactor::{interest::Interest, token::Token};
+use crate::reactor::{interest::Interest, readiness::Readiness, token::Token};
 
 pub(crate) struct ResourceEntry {
     token: Token,
     fd: RawFd,
     interest: Interest,
+    readiness: Readiness,
 }
 
 impl ResourceEntry {
@@ -14,6 +15,7 @@ impl ResourceEntry {
             token,
             fd,
             interest,
+            readiness: Readiness::EMPTY,
         }
     }
 
@@ -31,6 +33,10 @@ impl ResourceEntry {
 
     pub(crate) fn set_interest(&mut self, interest: Interest) {
         self.interest = interest;
+    }
+
+    pub(crate) const fn readiness(&self) -> Readiness {
+        self.readiness
     }
 }
 
