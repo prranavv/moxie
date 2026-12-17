@@ -48,3 +48,298 @@ impl Readiness {
         Self(self.0 & !other.0)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::fmt::Debug;
+
+    use static_assertions::assert_impl_all;
+
+    use crate::reactor::readiness::Readiness;
+
+    #[test]
+    fn test_readiness_empty() {
+        let readiness = Readiness::EMPTY;
+        assert!(readiness.is_empty());
+        assert!(!readiness.is_readable());
+        assert!(!readiness.is_writable());
+        assert!(!readiness.is_error());
+        assert!(!readiness.is_hangup());
+    }
+
+    #[test]
+    fn test_readiness_readable() {
+        let readiness = Readiness::READABLE;
+        assert!(!readiness.is_empty());
+        assert!(readiness.is_readable());
+        assert!(!readiness.is_writable());
+        assert!(!readiness.is_error());
+        assert!(!readiness.is_hangup());
+    }
+
+    #[test]
+    fn test_readiness_writable() {
+        let readiness = Readiness::WRITABLE;
+        assert!(!readiness.is_empty());
+        assert!(!readiness.is_readable());
+        assert!(readiness.is_writable());
+        assert!(!readiness.is_error());
+        assert!(!readiness.is_hangup());
+    }
+
+    #[test]
+    fn test_readiness_error() {
+        let readiness = Readiness::ERROR;
+        assert!(!readiness.is_empty());
+        assert!(!readiness.is_readable());
+        assert!(!readiness.is_writable());
+        assert!(readiness.is_error());
+        assert!(!readiness.is_hangup());
+    }
+
+    #[test]
+    fn test_readiness_hangup() {
+        let readiness = Readiness::HANGUP;
+        assert!(!readiness.is_empty());
+        assert!(!readiness.is_readable());
+        assert!(!readiness.is_writable());
+        assert!(!readiness.is_error());
+        assert!(readiness.is_hangup());
+    }
+
+    #[test]
+    fn test_readiness_contains() {
+        let readable = Readiness::READABLE;
+        let writable = Readiness::WRITABLE;
+        let error = Readiness::ERROR;
+        let empty = Readiness::EMPTY;
+        let combined = readable.union(writable);
+
+        assert!(readable.contains(readable));
+        assert!(!readable.contains(writable));
+
+        assert!(combined.contains(readable));
+        assert!(combined.contains(writable));
+        assert!(combined.contains(combined));
+
+        assert!(!readable.contains(combined));
+        assert!(!combined.contains(error));
+
+        assert!(readable.contains(empty));
+        assert!(combined.contains(empty));
+        assert!(empty.contains(empty));
+        assert!(!empty.contains(readable));
+    }
+
+    #[test]
+    fn test_readiness_intersects() {
+        let readable = Readiness::READABLE;
+        let writable = Readiness::WRITABLE;
+        let error = Readiness::ERROR;
+        let hangup = Readiness::HANGUP;
+        let empty = Readiness::EMPTY;
+
+        let rw = readable.union(writable);
+        let eh = error.union(hangup);
+        let we = writable.union(error);
+
+        assert!(readable.intersects(readable));
+        assert!(!readable.intersects(writable));
+
+        assert!(rw.intersects(readable));
+        assert!(rw.intersects(writable));
+        assert!(readable.intersects(rw));
+        assert!(rw.intersects(rw));
+
+        assert!(!rw.intersects(eh));
+        assert!(rw.intersects(we));
+
+        assert!(!readable.intersects(empty));
+        assert!(!empty.intersects(readable));
+        assert!(!empty.intersects(empty));
+
+        assert_eq!(rw.intersects(we), we.intersects(rw));
+        assert_eq!(rw.intersects(eh), eh.intersects(rw));
+    }
+
+    #[test]
+    fn test_readiness_union() {
+        let readable = Readiness::READABLE;
+        let writable = Readiness::WRITABLE;
+        let error = Readiness::ERROR;
+        let hangup = Readiness::HANGUP;
+        let empty = Readiness::EMPTY;
+
+        let rw = readable.union(writable);
+
+        assert!(!rw.is_empty());
+        assert!(rw.is_readable());
+        assert!(rw.is_writable());
+        assert!(!rw.is_error());
+        assert!(!rw.is_hangup());
+
+        let eh = error.union(hangup);
+
+        assert!(!eh.is_empty());
+        assert!(!eh.is_readable());
+        assert!(!eh.is_writable());
+        assert!(eh.is_error());
+        assert!(eh.is_hangup());
+
+        let all = rw.union(eh);
+
+        assert!(!all.is_empty());
+        assert!(all.is_readable());
+        assert!(all.is_writable());
+        assert!(all.is_error());
+        assert!(all.is_hangup());
+
+        assert_eq!(readable.union(empty), readable);
+        assert_eq!(empty.union(readable), readable);
+        assert_eq!(empty.union(empty), empty);
+        assert_eq!(all.union(empty), all);
+
+        assert_eq!(readable.union(writable), writable.union(readable));
+        assert_eq!(rw.union(eh), eh.union(rw));
+
+        assert_eq!(
+            readable.union(writable).union(error),
+            readable.union(writable.union(error))
+        );
+
+        assert_eq!(readable.union(readable), readable);
+        assert_eq!(rw.union(rw), rw);
+        assert_eq!(all.union(all), all);
+    }
+
+    #[test]
+    fn test_readiness_intersection() {
+        let readable = Readiness::READABLE;
+        let writable = Readiness::WRITABLE;
+        let error = Readiness::ERROR;
+        let hangup = Readiness::HANGUP;
+        let empty = Readiness::EMPTY;
+
+        let rw = readable.union(writable);
+        let eh = error.union(hangup);
+        let we = writable.union(error);
+        let all = rw.union(eh);
+
+        assert_eq!(rw.intersection(readable), readable);
+        assert_eq!(rw.intersection(writable), writable);
+        assert_eq!(eh.intersection(error), error);
+        assert_eq!(eh.intersection(hangup), hangup);
+
+        assert_eq!(readable.intersection(writable), empty);
+        assert_eq!(rw.intersection(eh), empty);
+
+        assert_eq!(rw.intersection(we), writable);
+        assert_eq!(all.intersection(rw), rw);
+        assert_eq!(all.intersection(eh), eh);
+
+        assert_eq!(readable.intersection(empty), empty);
+        assert_eq!(empty.intersection(readable), empty);
+        assert_eq!(empty.intersection(empty), empty);
+        assert_eq!(all.intersection(empty), empty);
+
+        assert_eq!(rw.intersection(we), we.intersection(rw));
+        assert_eq!(rw.intersection(eh), eh.intersection(rw));
+
+        assert_eq!(
+            all.intersection(rw).intersection(we),
+            all.intersection(rw.intersection(we))
+        );
+
+        assert_eq!(readable.intersection(readable), readable);
+        assert_eq!(rw.intersection(rw), rw);
+        assert_eq!(all.intersection(all), all);
+    }
+
+    #[test]
+    fn test_readiness_remove() {
+        let readable = Readiness::READABLE;
+        let writable = Readiness::WRITABLE;
+        let error = Readiness::ERROR;
+        let hangup = Readiness::HANGUP;
+        let empty = Readiness::EMPTY;
+
+        let rw = readable.union(writable);
+        let eh = error.union(hangup);
+        let all = rw.union(eh);
+
+        assert_eq!(rw.remove(readable), writable);
+        assert_eq!(rw.remove(writable), readable);
+        assert_eq!(eh.remove(error), hangup);
+        assert_eq!(eh.remove(hangup), error);
+
+        assert_eq!(rw.remove(error), rw);
+        assert_eq!(readable.remove(writable), readable);
+        assert_eq!(rw.remove(eh), rw);
+
+        assert_eq!(all.remove(eh), rw);
+        assert_eq!(all.remove(rw), eh);
+
+        assert_eq!(readable.remove(readable), empty);
+        assert_eq!(rw.remove(rw), empty);
+        assert_eq!(all.remove(all), empty);
+
+        assert_eq!(readable.remove(empty), readable);
+        assert_eq!(empty.remove(readable), empty);
+        assert_eq!(empty.remove(empty), empty);
+        assert_eq!(all.remove(empty), all);
+
+        assert_eq!(rw.remove(readable).remove(readable), rw.remove(readable));
+
+        assert_eq!(all.remove(readable).remove(writable), all.remove(rw));
+
+        let result = rw.remove(readable);
+
+        assert!(result.is_writable());
+        assert!(!result.is_readable());
+
+        assert!(rw.is_readable());
+        assert!(rw.is_writable());
+    }
+
+    #[test]
+    fn test_readiness_const_evaluation() {
+        const COMBINED: Readiness = Readiness::READABLE.union(Readiness::WRITABLE);
+
+        const INTERSECTION: Readiness = COMBINED.intersection(Readiness::READABLE);
+
+        const REMOVED: Readiness = COMBINED.remove(Readiness::READABLE);
+
+        const CONTAINS: bool = COMBINED.contains(Readiness::READABLE);
+
+        const INTERSECTS: bool = COMBINED.intersects(Readiness::WRITABLE);
+
+        const IS_EMPTY: bool = COMBINED.is_empty();
+        const IS_READABLE: bool = COMBINED.is_readable();
+        const IS_WRITABLE: bool = COMBINED.is_writable();
+        const IS_ERROR: bool = COMBINED.is_error();
+        const IS_HANGUP: bool = COMBINED.is_hangup();
+
+        assert!(COMBINED.is_readable());
+        assert!(COMBINED.is_writable());
+        assert_eq!(INTERSECTION, Readiness::READABLE);
+        assert_eq!(REMOVED, Readiness::WRITABLE);
+
+        assert!(CONTAINS);
+        assert!(INTERSECTS);
+
+        assert!(!IS_EMPTY);
+        assert!(IS_READABLE);
+        assert!(IS_WRITABLE);
+        assert!(!IS_ERROR);
+        assert!(!IS_HANGUP);
+    }
+
+    #[test]
+    fn test_readiness_traits_and_size() {
+        assert_impl_all!(Readiness: Debug, Clone, Copy, PartialEq, Eq, Send, Sync);
+        let size = size_of::<Readiness>();
+        let align = align_of::<Readiness>();
+        assert_eq!(size, 1);
+        assert_eq!(align, 1);
+    }
+}
