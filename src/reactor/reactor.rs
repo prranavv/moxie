@@ -2,13 +2,14 @@ use std::{
     io,
     os::fd::{AsRawFd, BorrowedFd, RawFd},
     sync::Mutex,
+    task::{Poll, Waker},
     time::Duration,
 };
 
 use crate::reactor::{
     epoll::{Epoll, EventBuffer},
     interest::Interest,
-    readiness::Readiness,
+    readiness::{Direction, Readiness},
     resource_entry::ResourceEntry,
     resource_registry::ResourceRegistry,
     token::Token,
@@ -134,6 +135,28 @@ impl Reactor {
             .lock()
             .map_err(|_| io::Error::other("Resource registry mutex poisoned"))?;
         Ok(lock.clear_readiness(token, readiness))
+    }
+
+    pub(crate) fn poll_readiness(
+        &self,
+        token: Token,
+        direction: Direction,
+        waker: &Waker,
+    ) -> io::Result<Poll<Readiness>> {
+        let clone_waker = waker.clone();
+        let mut lock = self
+            .registry
+            .lock()
+            .map_err(|_| io::Error::other("Resource registry mutex poisoned"))?;
+
+        let (poll, previous) = lock.poll_readiness(token, direction, clone_waker);
+        drop(lock);
+        drop(previous);
+
+        match poll {
+            Some(p) => return Ok(p),
+            None => return Err(io::ErrorKind::NotFound.into()),
+        }
     }
 }
 

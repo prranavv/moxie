@@ -1,12 +1,21 @@
-use std::os::fd::RawFd;
+use std::{
+    os::fd::RawFd,
+    task::{Poll, Waker},
+};
 
-use crate::reactor::{interest::Interest, readiness::Readiness, token::Token};
+use crate::reactor::{
+    interest::Interest,
+    readiness::{Direction, Readiness},
+    token::Token,
+};
 
 pub(crate) struct ResourceEntry {
     token: Token,
     fd: RawFd,
     interest: Interest,
     readiness: Readiness,
+    read_waker: Option<Waker>,
+    write_waker: Option<Waker>,
 }
 
 impl ResourceEntry {
@@ -16,6 +25,8 @@ impl ResourceEntry {
             fd,
             interest,
             readiness: Readiness::EMPTY,
+            read_waker: None,
+            write_waker: None,
         }
     }
 
@@ -45,6 +56,52 @@ impl ResourceEntry {
 
     pub(crate) fn clear_readiness(&mut self, readiness: Readiness) {
         self.readiness = self.readiness.remove(readiness);
+    }
+
+    pub(crate) fn set_read_waker(&mut self, waker: Waker) -> Option<Waker> {
+        self.read_waker.replace(waker)
+    }
+
+    pub(crate) fn set_write_waker(&mut self, waker: Waker) -> Option<Waker> {
+        self.write_waker.replace(waker)
+    }
+
+    pub(crate) fn take_ready_wakers(
+        &mut self,
+        readiness: Readiness,
+    ) -> (Option<Waker>, Option<Waker>) {
+        let wake_both = readiness.is_error() || readiness.is_hangup();
+
+        let read = if readiness.is_readable() || wake_both {
+            self.read_waker.take()
+        } else {
+            None
+        };
+
+        let write = if readiness.is_writable() || wake_both {
+            self.write_waker.take()
+        } else {
+            None
+        };
+
+        (read, write)
+    }
+
+    pub(crate) fn poll_readiness(
+        &mut self,
+        direction: Direction,
+        waker: Waker,
+    ) -> (Poll<Readiness>, Option<Waker>) {
+        let ready = self.readiness.intersection(direction.readiness_mask());
+        if !ready.is_empty() {
+            return (Poll::Ready(ready), Some(waker));
+        }
+
+        let previous = match direction {
+            Direction::Read => self.set_read_waker(waker),
+            Direction::Write => self.set_write_waker(waker),
+        };
+        (Poll::Pending, previous)
     }
 }
 

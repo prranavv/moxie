@@ -4,10 +4,14 @@ use std::{
         hash_map::Entry::{Occupied, Vacant},
     },
     io,
+    task::{Poll, Waker},
 };
 
 use crate::reactor::{
-    interest::Interest, readiness::Readiness, resource_entry::ResourceEntry, token::Token,
+    interest::Interest,
+    readiness::{Direction, Readiness},
+    resource_entry::ResourceEntry,
+    token::Token,
 };
 
 pub(crate) struct ResourceRegistry {
@@ -78,6 +82,21 @@ impl ResourceRegistry {
             e.clear_readiness(readiness);
             true
         })
+    }
+
+    pub(crate) fn poll_readiness(
+        &mut self,
+        token: Token,
+        direction: Direction,
+        waker: Waker,
+    ) -> (Option<Poll<Readiness>>, Option<Waker>) {
+        match self.entries.get_mut(&token) {
+            Some(entry) => {
+                let (poll, previous) = entry.poll_readiness(direction, waker);
+                (Some(poll), previous)
+            }
+            None => (None, Some(waker)),
+        }
     }
 }
 
