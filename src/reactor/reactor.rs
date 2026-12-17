@@ -151,8 +151,8 @@ mod tests {
     };
 
     use crate::reactor::{
-        epoll::EventBuffer, interest::Interest, reactor::Reactor, token::Token,
-        token_allocator::TokenAllocator,
+        epoll::EventBuffer, event::Event, interest::Interest, reactor::Reactor,
+        readiness::Readiness, token::Token, token_allocator::TokenAllocator,
     };
     use libc::{EEXIST, ENOENT, EPERM};
     use static_assertions::assert_impl_all;
@@ -1737,5 +1737,465 @@ mod tests {
         sock1.read_exact(&mut buf).unwrap();
 
         assert_eq!(&buf, b"HELLO")
+    }
+
+    #[test]
+    fn test_reactor_readiness_access() {
+        let reactor = Reactor::new().unwrap();
+        let mut ev = EventBuffer::new(4).unwrap();
+
+        let (sock1, _sock2) = UnixStream::pair().unwrap();
+
+        let token = reactor.register(sock1.as_fd(), Interest::WRITABLE).unwrap();
+
+        let unknown = Token::from_raw(99);
+
+        assert_eq!(reactor.readiness(token).unwrap(), Some(Readiness::EMPTY));
+        assert_eq!(reactor.readiness(unknown).unwrap(), None);
+
+        assert!(
+            !reactor
+                .clear_readiness(unknown, Readiness::READABLE)
+                .unwrap()
+        );
+
+        assert_eq!(reactor.poll(&mut ev, Some(Duration::ZERO)).unwrap(), 1);
+
+        assert_eq!(reactor.readiness(token).unwrap(), Some(Readiness::WRITABLE));
+
+        assert!(reactor.clear_readiness(token, Readiness::WRITABLE).unwrap());
+
+        assert_eq!(reactor.readiness(token).unwrap(), Some(Readiness::EMPTY));
+
+        assert_eq!(
+            reactor.lookup(token).unwrap(),
+            Some((sock1.as_raw_fd(), Interest::WRITABLE))
+        );
+
+        reactor.deregister(sock1.as_fd(), token).unwrap();
+
+        assert_eq!(reactor.readiness(token).unwrap(), None);
+
+        assert!(!reactor.clear_readiness(token, Readiness::WRITABLE).unwrap());
+    }
+
+    #[test]
+    fn test_reactor_process_multiple_events() {
+        let reactor = Reactor::new().unwrap();
+        let mut ev = EventBuffer::new(4).unwrap();
+
+        let (sock1, mut peer1) = UnixStream::pair().unwrap();
+        let (sock2, _peer2) = UnixStream::pair().unwrap();
+        let (sock3, mut peer3) = UnixStream::pair().unwrap();
+
+        let token1 = reactor.register(sock1.as_fd(), Interest::READABLE).unwrap();
+
+        let token2 = reactor.register(sock2.as_fd(), Interest::WRITABLE).unwrap();
+
+        let token3 = reactor
+            .register(sock3.as_fd(), Interest::READABLE | Interest::WRITABLE)
+            .unwrap();
+
+        peer1.write_all(b"HELLO").unwrap();
+        peer3.write_all(b"HELLO").unwrap();
+
+        let result = reactor.epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
+
+        assert_eq!(result, 3);
+        assert_eq!(ev.len(), 3);
+
+        // Retrieving kernel events alone must not update cached readiness.
+        for token in [token1, token2, token3] {
+            assert_eq!(reactor.readiness(token).unwrap(), Some(Readiness::EMPTY));
+        }
+
+        let original_events: Vec<Event> = ev.iter().collect();
+
+        let processed = reactor.process_events(&ev).unwrap();
+
+        assert_eq!(processed, 3);
+
+        assert_eq!(
+            reactor.readiness(token1).unwrap(),
+            Some(Readiness::READABLE)
+        );
+
+        assert_eq!(
+            reactor.readiness(token2).unwrap(),
+            Some(Readiness::WRITABLE)
+        );
+
+        assert_eq!(
+            reactor.readiness(token3).unwrap(),
+            Some(Readiness::READABLE.union(Readiness::WRITABLE))
+        );
+
+        // Verify that processing did not modify the event buffer.
+        assert_eq!(ev.len(), 3);
+        assert_eq!(ev.iter().collect::<Vec<Event>>(), original_events);
+
+        assert_eq!(reactor.registry.lock().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn test_reactor_process_mixed_valid_and_stale_events() {
+        let reactor = Reactor::new().unwrap();
+        let mut ev = EventBuffer::new(4).unwrap();
+
+        let (sock1, _peer1) = UnixStream::pair().unwrap();
+        let (sock2, _peer2) = UnixStream::pair().unwrap();
+        let (sock3, _peer3) = UnixStream::pair().unwrap();
+
+        let token1 = reactor.register(sock1.as_fd(), Interest::WRITABLE).unwrap();
+
+        let token2 = reactor.register(sock2.as_fd(), Interest::WRITABLE).unwrap();
+
+        let token3 = reactor.register(sock3.as_fd(), Interest::WRITABLE).unwrap();
+
+        let result = reactor.epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
+
+        assert_eq!(result, 3);
+        assert_eq!(ev.len(), 3);
+
+        // Make the second buffered event stale.
+        reactor.deregister(sock2.as_fd(), token2).unwrap();
+
+        let processed = reactor.process_events(&ev).unwrap();
+
+        assert_eq!(processed, 2);
+
+        assert_eq!(
+            reactor.readiness(token1).unwrap(),
+            Some(Readiness::WRITABLE)
+        );
+
+        assert_eq!(reactor.readiness(token2).unwrap(), None);
+
+        assert_eq!(
+            reactor.readiness(token3).unwrap(),
+            Some(Readiness::WRITABLE)
+        );
+
+        assert_eq!(ev.len(), 3);
+
+        let registry = reactor.registry.lock().unwrap();
+
+        assert_eq!(registry.len(), 2);
+        assert!(!registry.contains(token2));
+    }
+
+    #[test]
+    fn test_reactor_process_empty_and_stale_buffers() {
+        let reactor = Reactor::new().unwrap();
+        let mut ev = EventBuffer::new(4).unwrap();
+
+        let (sock1, _peer1) = UnixStream::pair().unwrap();
+        let (sock2, _peer2) = UnixStream::pair().unwrap();
+
+        let token1 = reactor.register(sock1.as_fd(), Interest::WRITABLE).unwrap();
+
+        let token2 = reactor.register(sock2.as_fd(), Interest::WRITABLE).unwrap();
+
+        // Empty buffer.
+        assert!(ev.is_empty());
+        assert_eq!(reactor.process_events(&ev).unwrap(), 0);
+
+        assert_eq!(reactor.readiness(token1).unwrap(), Some(Readiness::EMPTY));
+
+        assert_eq!(reactor.readiness(token2).unwrap(), Some(Readiness::EMPTY));
+
+        // Populate the buffer.
+        let result = reactor.epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
+
+        assert_eq!(result, 2);
+
+        // Make every buffered event stale.
+        reactor.deregister(sock1.as_fd(), token1).unwrap();
+        reactor.deregister(sock2.as_fd(), token2).unwrap();
+
+        assert_eq!(reactor.process_events(&ev).unwrap(), 0);
+
+        assert_eq!(ev.len(), 2);
+
+        assert_eq!(reactor.readiness(token1).unwrap(), None);
+        assert_eq!(reactor.readiness(token2).unwrap(), None);
+
+        assert!(reactor.registry.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn test_reactor_process_events_poisoned_registry() {
+        let reactor = Reactor::new().unwrap();
+        let mut ev = EventBuffer::new(4).unwrap();
+
+        let (sock1, _peer1) = UnixStream::pair().unwrap();
+
+        let token = reactor.register(sock1.as_fd(), Interest::WRITABLE).unwrap();
+
+        let result = reactor.epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
+
+        assert_eq!(result, 1);
+
+        assert_eq!(reactor.readiness(token).unwrap(), Some(Readiness::EMPTY));
+
+        let result = std::panic::catch_unwind(|| {
+            let _guard = reactor.registry.lock().unwrap();
+            panic!("Intentional mutex poisoning");
+        });
+
+        assert!(result.is_err());
+        assert!(reactor.registry.is_poisoned());
+
+        let err = reactor.process_events(&ev).unwrap_err();
+
+        assert_eq!(err.kind(), io::ErrorKind::Other);
+
+        assert_eq!(err.to_string(), "Resource registry mutex poisoned");
+
+        assert!(reactor.registry.is_poisoned());
+        assert_eq!(ev.len(), 1);
+
+        // Inspect the poisoned registry only for testing.
+        let registry = reactor
+            .registry
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+
+        assert_eq!(registry.len(), 1);
+        assert_eq!(registry.readiness(token), Some(Readiness::EMPTY));
+    }
+
+    #[test]
+    fn test_reactor_poll_readiness_accumulation() {
+        let reactor = Reactor::new().unwrap();
+        let mut ev = EventBuffer::new(4).unwrap();
+
+        let (sock1, mut sock2) = UnixStream::pair().unwrap();
+
+        let token = reactor.register(sock1.as_fd(), Interest::READABLE).unwrap();
+
+        sock2.write_all(b"HELLO").unwrap();
+
+        assert_eq!(reactor.poll(&mut ev, Some(Duration::ZERO)).unwrap(), 1);
+
+        assert_eq!(reactor.readiness(token).unwrap(), Some(Readiness::READABLE));
+
+        reactor
+            .reregister(sock1.as_fd(), Interest::WRITABLE, token)
+            .unwrap();
+
+        assert_eq!(reactor.poll(&mut ev, Some(Duration::ZERO)).unwrap(), 1);
+
+        let event = ev.iter().next().unwrap();
+
+        assert_eq!(event.token(), token.as_raw());
+        assert!(event.is_writable());
+        assert!(!event.is_readable());
+
+        // Previously cached readable readiness must be preserved.
+        let expected = Readiness::READABLE.union(Readiness::WRITABLE);
+
+        assert_eq!(reactor.readiness(token).unwrap(), Some(expected));
+
+        // Repeated processing remains idempotent.
+        assert_eq!(reactor.process_events(&ev).unwrap(), 1);
+
+        assert_eq!(reactor.readiness(token).unwrap(), Some(expected));
+
+        assert_eq!(reactor.registry.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn test_reactor_readiness_persistence_and_clearing() {
+        let reactor = Reactor::new().unwrap();
+        let mut ev = EventBuffer::new(4).unwrap();
+
+        let (mut sock1, mut sock2) = UnixStream::pair().unwrap();
+
+        sock1.set_nonblocking(true).unwrap();
+
+        let token = reactor.register(sock1.as_fd(), Interest::READABLE).unwrap();
+
+        sock2.write_all(b"HELLO").unwrap();
+
+        assert_eq!(reactor.poll(&mut ev, Some(Duration::ZERO)).unwrap(), 1);
+
+        assert_eq!(reactor.readiness(token).unwrap(), Some(Readiness::READABLE));
+
+        // Consume the available data.
+        let mut buf = [0_u8; 5];
+        sock1.read_exact(&mut buf).unwrap();
+
+        assert_eq!(&buf, b"HELLO");
+
+        // The kernel no longer reports readability.
+        assert_eq!(reactor.poll(&mut ev, Some(Duration::ZERO)).unwrap(), 0);
+
+        assert!(ev.is_empty());
+
+        // Cached readiness persists until explicitly cleared.
+        assert_eq!(reactor.readiness(token).unwrap(), Some(Readiness::READABLE));
+
+        let err = sock1.read(&mut buf).unwrap_err();
+
+        assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
+
+        assert!(reactor.clear_readiness(token, Readiness::READABLE).unwrap());
+
+        assert_eq!(reactor.readiness(token).unwrap(), Some(Readiness::EMPTY));
+
+        // New data restores readiness.
+        sock2.write_all(b"WORLD").unwrap();
+
+        assert_eq!(reactor.poll(&mut ev, Some(Duration::ZERO)).unwrap(), 1);
+
+        assert_eq!(reactor.readiness(token).unwrap(), Some(Readiness::READABLE));
+    }
+
+    #[test]
+    fn test_reactor_poll_error_and_hangup() {
+        let reactor = Reactor::new().unwrap();
+        let mut ev = EventBuffer::new(4).unwrap();
+
+        let (sock1, sock2) = UnixStream::pair().unwrap();
+        let (reader, writer) = std::io::pipe().unwrap();
+
+        let hangup_token = reactor.register(sock1.as_fd(), Interest::READABLE).unwrap();
+
+        let error_token = reactor
+            .register(writer.as_fd(), Interest::WRITABLE)
+            .unwrap();
+
+        // Generate hangup on the socket.
+        drop(sock2);
+
+        // Generate error readiness on the pipe writer.
+        drop(reader);
+
+        let processed = reactor.poll(&mut ev, Some(Duration::from_secs(1))).unwrap();
+
+        assert_eq!(processed, 2);
+
+        let hangup_readiness = reactor.readiness(hangup_token).unwrap().unwrap();
+
+        let error_readiness = reactor.readiness(error_token).unwrap().unwrap();
+
+        assert!(hangup_readiness.is_hangup());
+        assert!(error_readiness.is_error());
+
+        // Every reported flag must be reflected in cached readiness.
+        for event in ev.iter() {
+            let token = Token::from_raw(event.token());
+
+            assert_eq!(
+                reactor.readiness(token).unwrap(),
+                Some(Readiness::from_event(&event))
+            );
+        }
+
+        assert_eq!(reactor.registry.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn test_reactor_poll_invalid_timeout() {
+        let reactor = Reactor::new().unwrap();
+        let mut ev = EventBuffer::new(4).unwrap();
+
+        let (sock1, _peer1) = UnixStream::pair().unwrap();
+        let (sock2, mut peer2) = UnixStream::pair().unwrap();
+
+        let token1 = reactor.register(sock1.as_fd(), Interest::WRITABLE).unwrap();
+
+        let token2 = reactor.register(sock2.as_fd(), Interest::READABLE).unwrap();
+
+        assert_eq!(reactor.poll(&mut ev, Some(Duration::ZERO)).unwrap(), 1);
+
+        assert_eq!(
+            reactor.readiness(token1).unwrap(),
+            Some(Readiness::WRITABLE)
+        );
+
+        assert_eq!(reactor.readiness(token2).unwrap(), Some(Readiness::EMPTY));
+
+        // Make the second resource readable.
+        peer2.write_all(b"HELLO").unwrap();
+
+        let err = reactor.poll(&mut ev, Some(Duration::MAX)).unwrap_err();
+
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+
+        // Existing cached readiness must not change.
+        assert_eq!(
+            reactor.readiness(token1).unwrap(),
+            Some(Readiness::WRITABLE)
+        );
+
+        // The failed poll must not process new readiness.
+        assert_eq!(reactor.readiness(token2).unwrap(), Some(Readiness::EMPTY));
+
+        assert!(ev.is_empty());
+        assert!(ev.iter().next().is_none());
+
+        assert_eq!(reactor.registry.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn test_reactor_readiness_poisoned_registry() {
+        let reactor = Reactor::new().unwrap();
+        let mut ev = EventBuffer::new(4).unwrap();
+
+        let (sock1, _peer1) = UnixStream::pair().unwrap();
+        let (sock2, mut peer2) = UnixStream::pair().unwrap();
+
+        let token1 = reactor.register(sock1.as_fd(), Interest::WRITABLE).unwrap();
+
+        let token2 = reactor.register(sock2.as_fd(), Interest::READABLE).unwrap();
+
+        assert_eq!(reactor.poll(&mut ev, Some(Duration::ZERO)).unwrap(), 1);
+
+        let result = std::panic::catch_unwind(|| {
+            let _guard = reactor.registry.lock().unwrap();
+            panic!("Intentional mutex poisoning");
+        });
+
+        assert!(result.is_err());
+        assert!(reactor.registry.is_poisoned());
+
+        // Readiness lookup must fail.
+        let err = reactor.readiness(token1).unwrap_err();
+
+        assert_eq!(err.kind(), io::ErrorKind::Other);
+        assert_eq!(err.to_string(), "Resource registry mutex poisoned");
+
+        // Readiness clearing must fail.
+        let err = reactor
+            .clear_readiness(token1, Readiness::WRITABLE)
+            .unwrap_err();
+
+        assert_eq!(err.kind(), io::ErrorKind::Other);
+        assert_eq!(err.to_string(), "Resource registry mutex poisoned");
+
+        // Make another resource ready.
+        peer2.write_all(b"HELLO").unwrap();
+
+        // Polling must fail during event processing.
+        let err = reactor.poll(&mut ev, Some(Duration::ZERO)).unwrap_err();
+
+        assert_eq!(err.kind(), io::ErrorKind::Other);
+        assert_eq!(err.to_string(), "Resource registry mutex poisoned");
+
+        assert!(reactor.registry.is_poisoned());
+
+        // Verify that cached readiness was not modified.
+        let registry = reactor
+            .registry
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+
+        assert_eq!(registry.readiness(token1), Some(Readiness::WRITABLE));
+
+        assert_eq!(registry.readiness(token2), Some(Readiness::EMPTY));
+
+        assert_eq!(registry.len(), 2);
     }
 }

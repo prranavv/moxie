@@ -88,8 +88,8 @@ mod tests {
     use static_assertions::{assert_impl_all, assert_not_impl_any};
 
     use crate::reactor::{
-        interest::Interest, resource_entry::ResourceEntry, resource_registry::ResourceRegistry,
-        token::Token,
+        interest::Interest, readiness::Readiness, resource_entry::ResourceEntry,
+        resource_registry::ResourceRegistry, token::Token,
     };
 
     #[test]
@@ -365,5 +365,86 @@ mod tests {
     fn test_registry_traits() {
         assert_impl_all!(ResourceRegistry:Send, Sync );
         assert_not_impl_any!(ResourceRegistry: Clone, Copy);
+    }
+
+    #[test]
+    fn test_registry_readiness_lifecycle() {
+        let mut registry = ResourceRegistry::new();
+
+        let token1 = Token::from_raw(1);
+        let token2 = Token::from_raw(2);
+
+        registry
+            .insert(ResourceEntry::new(
+                token1,
+                5,
+                Interest::READABLE | Interest::WRITABLE,
+            ))
+            .unwrap();
+
+        registry
+            .insert(ResourceEntry::new(token2, 6, Interest::READABLE))
+            .unwrap();
+
+        assert_eq!(registry.readiness(token1), Some(Readiness::EMPTY));
+        assert_eq!(registry.readiness(token2), Some(Readiness::EMPTY));
+
+        assert!(registry.add_readiness(token1, Readiness::READABLE));
+
+        assert_eq!(registry.readiness(token1), Some(Readiness::READABLE));
+        assert_eq!(registry.readiness(token2), Some(Readiness::EMPTY));
+
+        assert!(registry.add_readiness(token1, Readiness::WRITABLE));
+
+        let combined = Readiness::READABLE.union(Readiness::WRITABLE);
+
+        assert_eq!(registry.readiness(token1), Some(combined));
+        assert_eq!(registry.readiness(token2), Some(Readiness::EMPTY));
+
+        assert!(registry.add_readiness(token2, Readiness::READABLE));
+
+        assert_eq!(registry.readiness(token1), Some(combined));
+        assert_eq!(registry.readiness(token2), Some(Readiness::READABLE));
+
+        assert!(registry.clear_readiness(token1, Readiness::READABLE));
+
+        assert_eq!(registry.readiness(token1), Some(Readiness::WRITABLE));
+        assert_eq!(registry.readiness(token2), Some(Readiness::READABLE));
+
+        assert!(registry.clear_readiness(token1, Readiness::WRITABLE));
+
+        assert_eq!(registry.readiness(token1), Some(Readiness::EMPTY));
+        assert_eq!(registry.readiness(token2), Some(Readiness::READABLE));
+
+        assert_eq!(registry.len(), 2);
+    }
+
+    #[test]
+    fn test_registry_readiness_missing_token() {
+        let mut registry = ResourceRegistry::new();
+
+        let token = Token::from_raw(1);
+        let unknown = Token::from_raw(99);
+
+        registry
+            .insert(ResourceEntry::new(token, 5, Interest::READABLE))
+            .unwrap();
+
+        assert!(registry.add_readiness(token, Readiness::READABLE));
+
+        assert_eq!(registry.readiness(unknown), None);
+        assert!(!registry.add_readiness(unknown, Readiness::WRITABLE));
+        assert!(!registry.clear_readiness(unknown, Readiness::READABLE));
+
+        assert_eq!(registry.len(), 1);
+        assert_eq!(registry.readiness(token), Some(Readiness::READABLE));
+
+        registry.remove(token).unwrap();
+
+        assert_eq!(registry.readiness(token), None);
+        assert!(!registry.add_readiness(token, Readiness::READABLE));
+        assert!(!registry.clear_readiness(token, Readiness::READABLE));
+
+        assert!(registry.is_empty());
     }
 }
