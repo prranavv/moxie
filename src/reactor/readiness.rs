@@ -1,3 +1,5 @@
+use crate::reactor::event::Event;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Readiness(u8);
 
@@ -46,6 +48,27 @@ impl Readiness {
 
     pub(crate) const fn remove(self, other: Self) -> Self {
         Self(self.0 & !other.0)
+    }
+
+    pub(crate) const fn from_event(event: &Event) -> Self {
+        let mut readiness = Self::EMPTY;
+        if event.is_readable() {
+            readiness = readiness.union(Self::READABLE);
+        }
+
+        if event.is_writable() {
+            readiness = readiness.union(Self::WRITABLE);
+        }
+
+        if event.is_error() {
+            readiness = readiness.union(Self::ERROR);
+        }
+
+        if event.is_hangup() {
+            readiness = readiness.union(Self::HANGUP);
+        }
+
+        readiness
     }
 }
 
