@@ -1,4 +1,4 @@
-use crate::reactor::event::Event;
+use crate::reactor::{event::Event, token::Token};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Readiness(u8);
@@ -7,6 +7,14 @@ pub(crate) struct Readiness(u8);
 pub(crate) enum Direction {
     Read,
     Write,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ReadinessSnapshot {
+    token: Token,
+    direction: Direction,
+    readiness: Readiness,
+    generation: u64,
 }
 
 impl Readiness {
@@ -88,6 +96,38 @@ impl Direction {
                 .union(Readiness::ERROR)
                 .union(Readiness::HANGUP),
         }
+    }
+}
+
+impl ReadinessSnapshot {
+    pub(crate) const fn new(
+        token: Token,
+        direction: Direction,
+        readiness: Readiness,
+        generation: u64,
+    ) -> Self {
+        Self {
+            token,
+            direction,
+            readiness,
+            generation,
+        }
+    }
+
+    pub(crate) const fn token(&self) -> Token {
+        self.token
+    }
+
+    pub(crate) const fn direction(&self) -> Direction {
+        self.direction
+    }
+
+    pub(crate) const fn readiness(&self) -> Readiness {
+        self.readiness
+    }
+
+    pub(crate) const fn generation(&self) -> u64 {
+        self.generation
     }
 }
 
