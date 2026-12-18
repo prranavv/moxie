@@ -141,6 +141,17 @@ impl ResourceEntry {
 
         true
     }
+
+    pub(crate) fn take_all_wakers(&mut self) -> (Option<Waker>, Option<Waker>) {
+        (self.read_waker.take(), self.write_waker.take())
+    }
+
+    pub(crate) fn take_waker(&mut self, direction: Direction) -> Option<Waker> {
+        match direction {
+            Direction::Read => self.read_waker.take(),
+            Direction::Write => self.write_waker.take(),
+        }
+    }
 }
 
 #[cfg(test)]

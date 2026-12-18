@@ -109,11 +109,17 @@ impl ResourceRegistry {
         &mut self,
         token: Token,
         readiness: Readiness,
-    ) -> Option<(Option<Waker>, Option<Waker>)>{
-        self.entries.get_mut(&token).map(|e|{
-            e.add_readiness(readiness);  
+    ) -> Option<(Option<Waker>, Option<Waker>)> {
+        self.entries.get_mut(&token).map(|e| {
+            e.add_readiness(readiness);
             e.take_ready_wakers(readiness)
         })
+    }
+
+    pub(crate) fn take_waker(&mut self, token: Token, direction: Direction) -> Option<Waker> {
+        self.entries
+            .get_mut(&token)
+            .and_then(|e| e.take_waker(direction))
     }
 }
 

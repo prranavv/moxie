@@ -80,8 +80,15 @@ impl Reactor {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         self.epoll.delete(fd)?;
-        let removed = lock.remove(token);
-        debug_assert!(removed.is_some());
+        let mut removed = lock.remove(token).expect("Validated resource must exist");
+        drop(lock);
+        let (read, write) = removed.take_all_wakers();
+        if let Some(r) = read {
+            r.wake();
+        }
+        if let Some(w) = write {
+            w.wake();
+        }
         Ok(())
     }
 
@@ -106,7 +113,7 @@ impl Reactor {
         while let Some(event) = iter.next() {
             let token = Token::from_raw(event.token());
             let readiness = Readiness::from_event(&event);
-            if let Some((r,w))=lock.process_event(token, readiness) {
+            if let Some((r, w)) = lock.process_event(token, readiness) {
                 event_counter += 1;
                 if let Some(waker) = r {
                     wakers.push(waker);
@@ -118,7 +125,7 @@ impl Reactor {
             }
         }
         drop(lock);
-        for v in wakers{
+        for v in wakers {
             v.wake();
         }
         Ok(event_counter)
@@ -180,6 +187,23 @@ impl Reactor {
             .lock()
             .map_err(|_| io::Error::other("Resource registry mutex poisoned"))?;
         Ok(lock.clear_readiness_if_current(snapshot))
+    }
+
+    pub(crate) fn clear_waker(&self, token: Token, direction: Direction) -> io::Result<bool> {
+        let mut lock = self
+            .registry
+            .lock()
+            .map_err(|_| io::Error::other("Resource registry mutex poisoned"))?;
+
+        let waker = lock.take_waker(token, direction);
+        drop(lock);
+
+        if let None = waker {
+            return Ok(false);
+        }
+        let waker = waker.unwrap();
+        drop(waker);
+        Ok(true)
     }
 }
 
