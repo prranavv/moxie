@@ -94,6 +94,7 @@ impl Reactor {
     }
 
     pub(crate) fn process_events(&self, buffer: &EventBuffer) -> io::Result<usize> {
+        let mut wakers = Vec::new();
         let mut lock = self
             .registry
             .lock()
@@ -105,9 +106,20 @@ impl Reactor {
         while let Some(event) = iter.next() {
             let token = Token::from_raw(event.token());
             let readiness = Readiness::from_event(&event);
-            if lock.add_readiness(token, readiness) {
+            if let Some((r,w))=lock.process_event(token, readiness) {
                 event_counter += 1;
+                if let Some(waker) = r {
+                    wakers.push(waker);
+                }
+
+                if let Some(waker) = w {
+                    wakers.push(waker);
+                }
             }
+        }
+        drop(lock);
+        for v in wakers{
+            v.wake();
         }
         Ok(event_counter)
     }

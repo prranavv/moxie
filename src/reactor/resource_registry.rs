@@ -104,6 +104,17 @@ impl ResourceRegistry {
             .get_mut(&snapshot.token())
             .map_or(false, |e| e.clear_readiness_if_current(snapshot))
     }
+
+    pub(crate) fn process_event(
+        &mut self,
+        token: Token,
+        readiness: Readiness,
+    ) -> Option<(Option<Waker>, Option<Waker>)>{
+        self.entries.get_mut(&token).map(|e|{
+            e.add_readiness(readiness);  
+            e.take_ready_wakers(readiness)
+        })
+    }
 }
 
 #[cfg(test)]
