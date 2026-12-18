@@ -5,7 +5,7 @@ use std::{
 
 use crate::reactor::{
     interest::Interest,
-    readiness::{Direction, Readiness},
+    readiness::{Direction, Readiness, ReadinessSnapshot},
     token::Token,
 };
 
@@ -16,6 +16,8 @@ pub(crate) struct ResourceEntry {
     readiness: Readiness,
     read_waker: Option<Waker>,
     write_waker: Option<Waker>,
+    read_generation: u64,
+    write_generation: u64,
 }
 
 impl ResourceEntry {
@@ -27,6 +29,8 @@ impl ResourceEntry {
             readiness: Readiness::EMPTY,
             read_waker: None,
             write_waker: None,
+            read_generation: 0,
+            write_generation: 0,
         }
     }
 
@@ -52,6 +56,14 @@ impl ResourceEntry {
 
     pub(crate) fn add_readiness(&mut self, readiness: Readiness) {
         self.readiness = self.readiness.union(readiness);
+
+        if readiness.intersects(Direction::Read.readiness_mask()) {
+            self.read_generation = self.read_generation.wrapping_add(1);
+        }
+
+        if readiness.intersects(Direction::Write.readiness_mask()) {
+            self.write_generation = self.write_generation.wrapping_add(1);
+        }
     }
 
     pub(crate) fn clear_readiness(&mut self, readiness: Readiness) {
@@ -91,10 +103,15 @@ impl ResourceEntry {
         &mut self,
         direction: Direction,
         waker: Waker,
-    ) -> (Poll<Readiness>, Option<Waker>) {
+    ) -> (Poll<ReadinessSnapshot>, Option<Waker>) {
         let ready = self.readiness.intersection(direction.readiness_mask());
+        let generation = match direction {
+            Direction::Read => self.read_generation,
+            Direction::Write => self.write_generation,
+        };
+        let snapshot = ReadinessSnapshot::new(self.token, direction, ready, generation);
         if !ready.is_empty() {
-            return (Poll::Ready(ready), Some(waker));
+            return (Poll::Ready(snapshot), Some(waker));
         }
 
         let previous = match direction {
@@ -102,6 +119,27 @@ impl ResourceEntry {
             Direction::Write => self.set_write_waker(waker),
         };
         (Poll::Pending, previous)
+    }
+
+    pub(crate) fn clear_readiness_if_current(&mut self, snapshot: ReadinessSnapshot) -> bool {
+        if self.token() != snapshot.token() {
+            return false;
+        }
+
+        let (generation, flag) = match snapshot.direction() {
+            Direction::Read => (self.read_generation, Readiness::READABLE),
+            Direction::Write => (self.write_generation, Readiness::WRITABLE),
+        };
+
+        if generation != snapshot.generation() {
+            return false;
+        }
+
+        let to_clear = snapshot.readiness().intersection(flag);
+
+        self.clear_readiness(to_clear);
+
+        true
     }
 }
 

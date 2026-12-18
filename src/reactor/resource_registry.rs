@@ -9,7 +9,7 @@ use std::{
 
 use crate::reactor::{
     interest::Interest,
-    readiness::{Direction, Readiness},
+    readiness::{Direction, Readiness, ReadinessSnapshot},
     resource_entry::ResourceEntry,
     token::Token,
 };
@@ -89,7 +89,7 @@ impl ResourceRegistry {
         token: Token,
         direction: Direction,
         waker: Waker,
-    ) -> (Option<Poll<Readiness>>, Option<Waker>) {
+    ) -> (Option<Poll<ReadinessSnapshot>>, Option<Waker>) {
         match self.entries.get_mut(&token) {
             Some(entry) => {
                 let (poll, previous) = entry.poll_readiness(direction, waker);
@@ -97,6 +97,12 @@ impl ResourceRegistry {
             }
             None => (None, Some(waker)),
         }
+    }
+
+    pub(crate) fn clear_readiness_if_current(&mut self, snapshot: ReadinessSnapshot) -> bool {
+        self.entries
+            .get_mut(&snapshot.token())
+            .map_or(false, |e| e.clear_readiness_if_current(snapshot))
     }
 }
 

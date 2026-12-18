@@ -9,7 +9,7 @@ use std::{
 use crate::reactor::{
     epoll::{Epoll, EventBuffer},
     interest::Interest,
-    readiness::{Direction, Readiness},
+    readiness::{Direction, Readiness, ReadinessSnapshot},
     resource_entry::ResourceEntry,
     resource_registry::ResourceRegistry,
     token::Token,
@@ -142,7 +142,7 @@ impl Reactor {
         token: Token,
         direction: Direction,
         waker: &Waker,
-    ) -> io::Result<Poll<Readiness>> {
+    ) -> io::Result<Poll<ReadinessSnapshot>> {
         let clone_waker = waker.clone();
         let mut lock = self
             .registry
@@ -157,6 +157,17 @@ impl Reactor {
             Some(p) => return Ok(p),
             None => return Err(io::ErrorKind::NotFound.into()),
         }
+    }
+
+    pub(crate) fn clear_readiness_if_current(
+        &self,
+        snapshot: ReadinessSnapshot,
+    ) -> io::Result<bool> {
+        let mut lock = self
+            .registry
+            .lock()
+            .map_err(|_| io::Error::other("Resource registry mutex poisoned"))?;
+        Ok(lock.clear_readiness_if_current(snapshot))
     }
 }
 
