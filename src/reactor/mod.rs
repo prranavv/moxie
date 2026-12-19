@@ -7,3 +7,4 @@ pub(crate) mod resource_entry;
 pub(crate) mod resource_registry;
 pub(crate) mod token;
 pub(crate) mod token_allocator;
+pub(crate) mod trigger_mode;
