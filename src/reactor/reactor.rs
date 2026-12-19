@@ -14,6 +14,7 @@ use crate::reactor::{
     resource_registry::ResourceRegistry,
     token::Token,
     token_allocator::TokenAllocator,
+    trigger_mode::TriggerMode,
 };
 
 pub(crate) struct Reactor {
@@ -34,16 +35,21 @@ impl Reactor {
         })
     }
 
-    pub(crate) fn register(&self, fd: BorrowedFd<'_>, interest: Interest) -> io::Result<Token> {
+    pub(crate) fn register(
+        &self,
+        fd: BorrowedFd<'_>,
+        interest: Interest,
+        mode: TriggerMode,
+    ) -> io::Result<Token> {
         let token = self.token_allocator.allocate()?;
         let mut lock = self
             .registry
             .lock()
             .map_err(|_| io::Error::other("Resource registry mutex poisoned"))?;
-        let resource_entry = ResourceEntry::new(token, fd.as_raw_fd(), interest);
+        let resource_entry = ResourceEntry::new(token, fd.as_raw_fd(), interest, mode);
         lock.insert(resource_entry)?;
         self.epoll
-            .add(fd, interest, token.as_raw())
+            .add(fd, interest, token.as_raw(), mode)
             .inspect_err(|_| {
                 let _ = lock.remove(token);
             })?;
@@ -65,7 +71,8 @@ impl Reactor {
             return Err(io::ErrorKind::InvalidInput.into());
         }
 
-        self.epoll.modify(fd, interest, token.as_raw())?;
+        self.epoll
+            .modify(fd, interest, token.as_raw(), entry.mode())?;
         lock.set_interest(token, interest)?;
         Ok(())
     }
@@ -233,6 +240,7 @@ mod tests {
         readiness::{Direction, Readiness, ReadinessSnapshot},
         token::Token,
         token_allocator::TokenAllocator,
+        trigger_mode::TriggerMode,
     };
     use libc::{EEXIST, ENOENT, EPERM};
     use static_assertions::assert_impl_all;
@@ -265,7 +273,9 @@ mod tests {
         let mut ev = EventBuffer::new(4).unwrap();
         let (sock1, _sock2) = UnixStream::pair().unwrap();
 
-        let token = r1.register(sock1.as_fd(), Interest::WRITABLE).unwrap();
+        let token = r1
+            .register(sock1.as_fd(), Interest::WRITABLE, TriggerMode::Level)
+            .unwrap();
         assert_eq!(token.as_raw(), 1);
 
         {
@@ -302,7 +312,9 @@ mod tests {
         let mut ev = EventBuffer::new(4).unwrap();
         let (sock1, _sock2) = UnixStream::pair().unwrap();
 
-        let token = r1.register(sock1.as_fd(), Interest::READABLE).unwrap();
+        let token = r1
+            .register(sock1.as_fd(), Interest::READABLE, TriggerMode::Level)
+            .unwrap();
         let result = r1.epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
         assert_eq!(result, 0);
 
@@ -343,7 +355,9 @@ mod tests {
         let mut ev = EventBuffer::new(4).unwrap();
         let (sock1, _sock2) = UnixStream::pair().unwrap();
 
-        let token = r1.register(sock1.as_fd(), Interest::WRITABLE).unwrap();
+        let token = r1
+            .register(sock1.as_fd(), Interest::WRITABLE, TriggerMode::Level)
+            .unwrap();
 
         let result = r1.epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
         assert_eq!(result, 1);
@@ -389,8 +403,12 @@ mod tests {
         let (sock1, _sock2) = UnixStream::pair().unwrap();
         let (sock3, _sock4) = UnixStream::pair().unwrap();
 
-        let token = r1.register(sock1.as_fd(), Interest::READABLE).unwrap();
-        let err = r1.register(sock1.as_fd(), Interest::READABLE).unwrap_err();
+        let token = r1
+            .register(sock1.as_fd(), Interest::READABLE, TriggerMode::Level)
+            .unwrap();
+        let err = r1
+            .register(sock1.as_fd(), Interest::READABLE, TriggerMode::Level)
+            .unwrap_err();
 
         assert_eq!(err.raw_os_error(), Some(EEXIST));
 
@@ -410,7 +428,9 @@ mod tests {
         let mut ev = EventBuffer::new(4).unwrap();
         let (sock1, mut sock2) = UnixStream::pair().unwrap();
 
-        let token = r1.register(sock1.as_fd(), Interest::WRITABLE).unwrap();
+        let token = r1
+            .register(sock1.as_fd(), Interest::WRITABLE, TriggerMode::Level)
+            .unwrap();
         assert_eq!(
             r1.lookup(token).unwrap(),
             Some((sock1.as_raw_fd(), Interest::WRITABLE))
@@ -468,7 +488,11 @@ mod tests {
         assert_eq!(ev.iter().next(), None);
 
         let token2 = r1
-            .register(sock1.as_fd(), Interest::WRITABLE | Interest::READABLE)
+            .register(
+                sock1.as_fd(),
+                Interest::WRITABLE | Interest::READABLE,
+                TriggerMode::Level,
+            )
             .unwrap();
 
         assert_ne!(token, token2);
@@ -515,14 +539,22 @@ mod tests {
         let (sock11, mut sock22) = UnixStream::pair().unwrap();
         let (sock111, mut sock222) = UnixStream::pair().unwrap();
 
-        let token = r1.register(sock1.as_fd(), Interest::WRITABLE).unwrap();
+        let token = r1
+            .register(sock1.as_fd(), Interest::WRITABLE, TriggerMode::Level)
+            .unwrap();
         assert_eq!(token.as_raw(), 1);
 
-        let token2 = r1.register(sock11.as_fd(), Interest::READABLE).unwrap();
+        let token2 = r1
+            .register(sock11.as_fd(), Interest::READABLE, TriggerMode::Level)
+            .unwrap();
         assert_eq!(token2.as_raw(), 2);
 
         let token3 = r1
-            .register(sock111.as_fd(), Interest::WRITABLE | Interest::READABLE)
+            .register(
+                sock111.as_fd(),
+                Interest::WRITABLE | Interest::READABLE,
+                TriggerMode::Level,
+            )
             .unwrap();
         assert_eq!(token3.as_raw(), 3);
 
@@ -594,9 +626,13 @@ mod tests {
         let mut ev = EventBuffer::new(4).unwrap();
         let (sock1, mut sock2) = UnixStream::pair().unwrap();
 
-        let token = r1.register(sock1.as_fd(), Interest::READABLE).unwrap();
+        let token = r1
+            .register(sock1.as_fd(), Interest::READABLE, TriggerMode::Level)
+            .unwrap();
 
-        let err = r1.register(sock1.as_fd(), Interest::WRITABLE).unwrap_err();
+        let err = r1
+            .register(sock1.as_fd(), Interest::WRITABLE, TriggerMode::Level)
+            .unwrap_err();
         assert_eq!(err.raw_os_error(), Some(EEXIST));
 
         {
@@ -633,7 +669,9 @@ mod tests {
         let mut ev = EventBuffer::new(4).unwrap();
         let file = File::open(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml")).unwrap();
 
-        let err = r1.register(file.as_fd(), Interest::READABLE).unwrap_err();
+        let err = r1
+            .register(file.as_fd(), Interest::READABLE, TriggerMode::Level)
+            .unwrap_err();
         assert_eq!(err.raw_os_error(), Some(EPERM));
 
         {
@@ -659,19 +697,23 @@ mod tests {
         let file = File::open(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml")).unwrap();
 
         // First successful registration.
-        let token1 = reactor.register(sock1.as_fd(), Interest::WRITABLE).unwrap();
+        let token1 = reactor
+            .register(sock1.as_fd(), Interest::WRITABLE, TriggerMode::Level)
+            .unwrap();
 
         assert_eq!(token1.as_raw(), 1);
 
         // Failed registration consumes token 2.
         let err = reactor
-            .register(file.as_fd(), Interest::READABLE)
+            .register(file.as_fd(), Interest::READABLE, TriggerMode::Level)
             .unwrap_err();
 
         assert_eq!(err.raw_os_error(), Some(EPERM));
 
         // The next registration must not reuse token 2.
-        let token2 = reactor.register(sock2.as_fd(), Interest::WRITABLE).unwrap();
+        let token2 = reactor
+            .register(sock2.as_fd(), Interest::WRITABLE, TriggerMode::Level)
+            .unwrap();
 
         assert_eq!(token2.as_raw(), 3);
 
@@ -728,7 +770,7 @@ mod tests {
         let (sock1, _peer1) = UnixStream::pair().unwrap();
 
         let err = reactor
-            .register(sock1.as_fd(), Interest::WRITABLE)
+            .register(sock1.as_fd(), Interest::WRITABLE, TriggerMode::Level)
             .unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::Other);
         {
@@ -758,7 +800,7 @@ mod tests {
         assert!(reactor.registry.is_poisoned());
 
         let err = reactor
-            .register(sock1.as_fd(), Interest::WRITABLE)
+            .register(sock1.as_fd(), Interest::WRITABLE, TriggerMode::Level)
             .unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::Other);
 
@@ -780,7 +822,9 @@ mod tests {
         let mut ev = EventBuffer::new(4).unwrap();
         let (sock1, _sock2) = UnixStream::pair().unwrap();
 
-        let token = r1.register(sock1.as_fd(), Interest::WRITABLE).unwrap();
+        let token = r1
+            .register(sock1.as_fd(), Interest::WRITABLE, TriggerMode::Level)
+            .unwrap();
         let err = r1
             .deregister(sock1.as_fd(), Token::from_raw(99))
             .unwrap_err();
@@ -802,8 +846,12 @@ mod tests {
         let mut ev = EventBuffer::new(4).unwrap();
         let (sock1, sock2) = UnixStream::pair().unwrap();
 
-        let token1 = r1.register(sock1.as_fd(), Interest::WRITABLE).unwrap();
-        let token2 = r1.register(sock2.as_fd(), Interest::WRITABLE).unwrap();
+        let token1 = r1
+            .register(sock1.as_fd(), Interest::WRITABLE, TriggerMode::Level)
+            .unwrap();
+        let token2 = r1
+            .register(sock2.as_fd(), Interest::WRITABLE, TriggerMode::Level)
+            .unwrap();
 
         let err = r1.deregister(sock2.as_fd(), token1).unwrap_err();
 
@@ -855,7 +903,9 @@ mod tests {
         let mut ev = EventBuffer::new(4).unwrap();
         let (sock1, _sock2) = UnixStream::pair().unwrap();
 
-        let token1 = r1.register(sock1.as_fd(), Interest::WRITABLE).unwrap();
+        let token1 = r1
+            .register(sock1.as_fd(), Interest::WRITABLE, TriggerMode::Level)
+            .unwrap();
         r1.deregister(sock1.as_fd(), token1).unwrap();
 
         let err = r1.deregister(sock1.as_fd(), token1).unwrap_err();
@@ -879,7 +929,9 @@ mod tests {
         let mut ev = EventBuffer::new(4).unwrap();
         let (sock1, _sock2) = UnixStream::pair().unwrap();
 
-        let token1 = r1.register(sock1.as_fd(), Interest::WRITABLE).unwrap();
+        let token1 = r1
+            .register(sock1.as_fd(), Interest::WRITABLE, TriggerMode::Level)
+            .unwrap();
 
         r1.epoll.delete(sock1.as_fd()).unwrap();
 
@@ -910,7 +962,9 @@ mod tests {
 
         let mut ev = EventBuffer::new(4).unwrap();
         let (sock1, _sock2) = UnixStream::pair().unwrap();
-        let token1 = reactor.register(sock1.as_fd(), Interest::WRITABLE).unwrap();
+        let token1 = reactor
+            .register(sock1.as_fd(), Interest::WRITABLE, TriggerMode::Level)
+            .unwrap();
 
         let result = std::panic::catch_unwind(|| {
             let _guard = reactor.registry.lock().unwrap();
@@ -949,7 +1003,9 @@ mod tests {
         let mut ev = EventBuffer::new(4).unwrap();
         let (sock1, mut sock2) = UnixStream::pair().unwrap();
 
-        let token1 = r1.register(sock1.as_fd(), Interest::READABLE).unwrap();
+        let token1 = r1
+            .register(sock1.as_fd(), Interest::READABLE, TriggerMode::Level)
+            .unwrap();
 
         sock2.write_all(b"HELLO").unwrap();
 
@@ -1004,7 +1060,9 @@ mod tests {
         let mut ev = EventBuffer::new(4).unwrap();
         let (sock1, _sock2) = UnixStream::pair().unwrap();
 
-        let token1 = r1.register(sock1.as_fd(), Interest::WRITABLE).unwrap();
+        let token1 = r1
+            .register(sock1.as_fd(), Interest::WRITABLE, TriggerMode::Level)
+            .unwrap();
 
         let result = r1.epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
         assert_eq!(result, 1);
@@ -1053,7 +1111,9 @@ mod tests {
         let mut ev = EventBuffer::new(4).unwrap();
         let (sock1, _sock2) = UnixStream::pair().unwrap();
 
-        let token1 = r1.register(sock1.as_fd(), Interest::WRITABLE).unwrap();
+        let token1 = r1
+            .register(sock1.as_fd(), Interest::WRITABLE, TriggerMode::Level)
+            .unwrap();
         let err = r1
             .reregister(sock1.as_fd(), Interest::READABLE, Token::from_raw(99))
             .unwrap_err();
@@ -1091,8 +1151,12 @@ mod tests {
         let mut ev = EventBuffer::new(4).unwrap();
         let (sock1, sock2) = UnixStream::pair().unwrap();
 
-        let token1 = r1.register(sock1.as_fd(), Interest::WRITABLE).unwrap();
-        let token2 = r1.register(sock2.as_fd(), Interest::WRITABLE).unwrap();
+        let token1 = r1
+            .register(sock1.as_fd(), Interest::WRITABLE, TriggerMode::Level)
+            .unwrap();
+        let token2 = r1
+            .register(sock2.as_fd(), Interest::WRITABLE, TriggerMode::Level)
+            .unwrap();
 
         let err = r1
             .reregister(sock2.as_fd(), Interest::READABLE, token1)
@@ -1148,7 +1212,9 @@ mod tests {
         let mut ev = EventBuffer::new(4).unwrap();
         let (sock1, _sock2) = UnixStream::pair().unwrap();
 
-        let token1 = r1.register(sock1.as_fd(), Interest::WRITABLE).unwrap();
+        let token1 = r1
+            .register(sock1.as_fd(), Interest::WRITABLE, TriggerMode::Level)
+            .unwrap();
         r1.epoll.delete(sock1.as_fd()).unwrap();
 
         let err = r1
@@ -1180,7 +1246,9 @@ mod tests {
         let mut ev = EventBuffer::new(4).unwrap();
         let (sock1, _sock2) = UnixStream::pair().unwrap();
 
-        let token1 = r1.register(sock1.as_fd(), Interest::WRITABLE).unwrap();
+        let token1 = r1
+            .register(sock1.as_fd(), Interest::WRITABLE, TriggerMode::Level)
+            .unwrap();
 
         let result = std::panic::catch_unwind(|| {
             let _guard = r1.registry.lock().unwrap();
@@ -1218,7 +1286,9 @@ mod tests {
 
         let (sock1, _sock2) = UnixStream::pair().unwrap();
 
-        let token1 = r1.register(sock1.as_fd(), Interest::WRITABLE).unwrap();
+        let token1 = r1
+            .register(sock1.as_fd(), Interest::WRITABLE, TriggerMode::Level)
+            .unwrap();
 
         let result = r1.lookup(token1).unwrap();
         assert_eq!(result, Some((sock1.as_raw_fd(), Interest::WRITABLE)));
@@ -1243,7 +1313,9 @@ mod tests {
 
         let (sock1, _sock2) = UnixStream::pair().unwrap();
 
-        let token1 = r1.register(sock1.as_fd(), Interest::WRITABLE).unwrap();
+        let token1 = r1
+            .register(sock1.as_fd(), Interest::WRITABLE, TriggerMode::Level)
+            .unwrap();
 
         let result = r1.lookup(Token::from_raw(0)).unwrap();
         assert_eq!(result, None);
@@ -1277,14 +1349,22 @@ mod tests {
         let (sock11, _sock22) = UnixStream::pair().unwrap();
         let (sock111, _sock222) = UnixStream::pair().unwrap();
 
-        let token1 = r1.register(sock1.as_fd(), Interest::READABLE).unwrap();
+        let token1 = r1
+            .register(sock1.as_fd(), Interest::READABLE, TriggerMode::Level)
+            .unwrap();
         assert_eq!(token1.as_raw(), 1);
 
-        let token2 = r1.register(sock11.as_fd(), Interest::WRITABLE).unwrap();
+        let token2 = r1
+            .register(sock11.as_fd(), Interest::WRITABLE, TriggerMode::Level)
+            .unwrap();
         assert_eq!(token2.as_raw(), 2);
 
         let token3 = r1
-            .register(sock111.as_fd(), Interest::WRITABLE | Interest::READABLE)
+            .register(
+                sock111.as_fd(),
+                Interest::WRITABLE | Interest::READABLE,
+                TriggerMode::Level,
+            )
             .unwrap();
         assert_eq!(token3.as_raw(), 3);
 
@@ -1334,7 +1414,9 @@ mod tests {
 
         let (sock1, _sock2) = UnixStream::pair().unwrap();
 
-        let token1 = r1.register(sock1.as_fd(), Interest::READABLE).unwrap();
+        let token1 = r1
+            .register(sock1.as_fd(), Interest::READABLE, TriggerMode::Level)
+            .unwrap();
 
         let result = r1.lookup(token1).unwrap();
         assert_eq!(result, Some((sock1.as_raw_fd(), Interest::READABLE)));
@@ -1379,9 +1461,13 @@ mod tests {
         let (sock1, _sock2) = UnixStream::pair().unwrap();
         let (sock11, _sock22) = UnixStream::pair().unwrap();
 
-        let token1 = r1.register(sock1.as_fd(), Interest::READABLE).unwrap();
+        let token1 = r1
+            .register(sock1.as_fd(), Interest::READABLE, TriggerMode::Level)
+            .unwrap();
 
-        let token2 = r1.register(sock11.as_fd(), Interest::WRITABLE).unwrap();
+        let token2 = r1
+            .register(sock11.as_fd(), Interest::WRITABLE, TriggerMode::Level)
+            .unwrap();
 
         let result = r1.lookup(token1).unwrap();
         assert_eq!(result, Some((sock1.as_raw_fd(), Interest::READABLE)));
@@ -1425,7 +1511,9 @@ mod tests {
 
         let (sock1, _sock2) = UnixStream::pair().unwrap();
 
-        let token1 = r1.register(sock1.as_fd(), Interest::WRITABLE).unwrap();
+        let token1 = r1
+            .register(sock1.as_fd(), Interest::WRITABLE, TriggerMode::Level)
+            .unwrap();
 
         let result = std::panic::catch_unwind(|| {
             let _guard = r1.registry.lock().unwrap();
@@ -1457,7 +1545,9 @@ mod tests {
 
         let (sock1, _sock2) = UnixStream::pair().unwrap();
 
-        let token1 = r1.register(sock1.as_fd(), Interest::WRITABLE).unwrap();
+        let token1 = r1
+            .register(sock1.as_fd(), Interest::WRITABLE, TriggerMode::Level)
+            .unwrap();
 
         let result = r1.epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
 
@@ -1488,7 +1578,9 @@ mod tests {
 
         let (sock1, _sock2) = UnixStream::pair().unwrap();
 
-        let token1 = r1.register(sock1.as_fd(), Interest::WRITABLE).unwrap();
+        let token1 = r1
+            .register(sock1.as_fd(), Interest::WRITABLE, TriggerMode::Level)
+            .unwrap();
 
         let result = r1.epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
 
@@ -1498,7 +1590,9 @@ mod tests {
         let _event = ev.iter().next().unwrap();
         r1.deregister(sock1.as_fd(), token1).unwrap();
 
-        let token2 = r1.register(sock1.as_fd(), Interest::WRITABLE).unwrap();
+        let token2 = r1
+            .register(sock1.as_fd(), Interest::WRITABLE, TriggerMode::Level)
+            .unwrap();
         assert_ne!(token1, token2);
 
         let result = r1.lookup(token2).unwrap();
@@ -1533,10 +1627,14 @@ mod tests {
 
         let (sock1, _sock2) = UnixStream::pair().unwrap();
 
-        let token1 = r1.register(sock1.as_fd(), Interest::READABLE).unwrap();
+        let token1 = r1
+            .register(sock1.as_fd(), Interest::READABLE, TriggerMode::Level)
+            .unwrap();
         r1.deregister(sock1.as_fd(), token1).unwrap();
 
-        let token2 = r1.register(sock1.as_fd(), Interest::WRITABLE).unwrap();
+        let token2 = r1
+            .register(sock1.as_fd(), Interest::WRITABLE, TriggerMode::Level)
+            .unwrap();
         assert_ne!(token1, token2);
 
         let err = r1
@@ -1580,10 +1678,14 @@ mod tests {
 
         let (sock1, _sock2) = UnixStream::pair().unwrap();
 
-        let token1 = r1.register(sock1.as_fd(), Interest::WRITABLE).unwrap();
+        let token1 = r1
+            .register(sock1.as_fd(), Interest::WRITABLE, TriggerMode::Level)
+            .unwrap();
         r1.deregister(sock1.as_fd(), token1).unwrap();
 
-        let token2 = r1.register(sock1.as_fd(), Interest::WRITABLE).unwrap();
+        let token2 = r1
+            .register(sock1.as_fd(), Interest::WRITABLE, TriggerMode::Level)
+            .unwrap();
         assert_ne!(token1, token2);
 
         let err = r1.deregister(sock1.as_fd(), token1).unwrap_err();
@@ -1631,11 +1733,17 @@ mod tests {
         let (sock11, _sock22) = UnixStream::pair().unwrap();
         let (sock111, _sock222) = UnixStream::pair().unwrap();
 
-        let token1 = r1.register(sock1.as_fd(), Interest::WRITABLE).unwrap();
+        let token1 = r1
+            .register(sock1.as_fd(), Interest::WRITABLE, TriggerMode::Level)
+            .unwrap();
 
-        let token2 = r1.register(sock11.as_fd(), Interest::WRITABLE).unwrap();
+        let token2 = r1
+            .register(sock11.as_fd(), Interest::WRITABLE, TriggerMode::Level)
+            .unwrap();
 
-        let token3 = r1.register(sock111.as_fd(), Interest::WRITABLE).unwrap();
+        let token3 = r1
+            .register(sock111.as_fd(), Interest::WRITABLE, TriggerMode::Level)
+            .unwrap();
 
         let result = r1.epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
 
@@ -1685,10 +1793,14 @@ mod tests {
         let (sock1, _sock2) = UnixStream::pair().unwrap();
         let (sock11, _sock22) = UnixStream::pair().unwrap();
 
-        let token = r1.register(sock1.as_fd(), Interest::READABLE).unwrap();
+        let token = r1
+            .register(sock1.as_fd(), Interest::READABLE, TriggerMode::Level)
+            .unwrap();
         assert_eq!(token.as_raw(), 1);
 
-        let token2 = r2.register(sock11.as_fd(), Interest::WRITABLE).unwrap();
+        let token2 = r2
+            .register(sock11.as_fd(), Interest::WRITABLE, TriggerMode::Level)
+            .unwrap();
         assert_eq!(token2.as_raw(), 1);
 
         let result = r1.lookup(token).unwrap();
@@ -1739,7 +1851,9 @@ mod tests {
 
         for _ in 0..100 {
             // Register the descriptor.
-            let token = r1.register(sock1.as_fd(), Interest::WRITABLE).unwrap();
+            let token = r1
+                .register(sock1.as_fd(), Interest::WRITABLE, TriggerMode::Level)
+                .unwrap();
 
             // Verify token uniqueness.
             assert!(tokens.insert(token));
@@ -1798,7 +1912,9 @@ mod tests {
 
         let (mut sock1, mut sock2) = UnixStream::pair().unwrap();
 
-        let token = r1.register(sock1.as_fd(), Interest::READABLE).unwrap();
+        let token = r1
+            .register(sock1.as_fd(), Interest::READABLE, TriggerMode::Level)
+            .unwrap();
 
         assert_eq!(
             r1.lookup(token).unwrap(),
@@ -1826,7 +1942,9 @@ mod tests {
 
         let (sock1, _sock2) = UnixStream::pair().unwrap();
 
-        let token = reactor.register(sock1.as_fd(), Interest::WRITABLE).unwrap();
+        let token = reactor
+            .register(sock1.as_fd(), Interest::WRITABLE, TriggerMode::Level)
+            .unwrap();
 
         let unknown = Token::from_raw(99);
 
@@ -1868,12 +1986,20 @@ mod tests {
         let (sock2, _peer2) = UnixStream::pair().unwrap();
         let (sock3, mut peer3) = UnixStream::pair().unwrap();
 
-        let token1 = reactor.register(sock1.as_fd(), Interest::READABLE).unwrap();
+        let token1 = reactor
+            .register(sock1.as_fd(), Interest::READABLE, TriggerMode::Level)
+            .unwrap();
 
-        let token2 = reactor.register(sock2.as_fd(), Interest::WRITABLE).unwrap();
+        let token2 = reactor
+            .register(sock2.as_fd(), Interest::WRITABLE, TriggerMode::Level)
+            .unwrap();
 
         let token3 = reactor
-            .register(sock3.as_fd(), Interest::READABLE | Interest::WRITABLE)
+            .register(
+                sock3.as_fd(),
+                Interest::READABLE | Interest::WRITABLE,
+                TriggerMode::Level,
+            )
             .unwrap();
 
         peer1.write_all(b"HELLO").unwrap();
@@ -1926,11 +2052,17 @@ mod tests {
         let (sock2, _peer2) = UnixStream::pair().unwrap();
         let (sock3, _peer3) = UnixStream::pair().unwrap();
 
-        let token1 = reactor.register(sock1.as_fd(), Interest::WRITABLE).unwrap();
+        let token1 = reactor
+            .register(sock1.as_fd(), Interest::WRITABLE, TriggerMode::Level)
+            .unwrap();
 
-        let token2 = reactor.register(sock2.as_fd(), Interest::WRITABLE).unwrap();
+        let token2 = reactor
+            .register(sock2.as_fd(), Interest::WRITABLE, TriggerMode::Level)
+            .unwrap();
 
-        let token3 = reactor.register(sock3.as_fd(), Interest::WRITABLE).unwrap();
+        let token3 = reactor
+            .register(sock3.as_fd(), Interest::WRITABLE, TriggerMode::Level)
+            .unwrap();
 
         let result = reactor.epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
 
@@ -1972,9 +2104,13 @@ mod tests {
         let (sock1, _peer1) = UnixStream::pair().unwrap();
         let (sock2, _peer2) = UnixStream::pair().unwrap();
 
-        let token1 = reactor.register(sock1.as_fd(), Interest::WRITABLE).unwrap();
+        let token1 = reactor
+            .register(sock1.as_fd(), Interest::WRITABLE, TriggerMode::Level)
+            .unwrap();
 
-        let token2 = reactor.register(sock2.as_fd(), Interest::WRITABLE).unwrap();
+        let token2 = reactor
+            .register(sock2.as_fd(), Interest::WRITABLE, TriggerMode::Level)
+            .unwrap();
 
         // Empty buffer.
         assert!(ev.is_empty());
@@ -2010,7 +2146,9 @@ mod tests {
 
         let (sock1, _peer1) = UnixStream::pair().unwrap();
 
-        let token = reactor.register(sock1.as_fd(), Interest::WRITABLE).unwrap();
+        let token = reactor
+            .register(sock1.as_fd(), Interest::WRITABLE, TriggerMode::Level)
+            .unwrap();
 
         let result = reactor.epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
 
@@ -2052,7 +2190,9 @@ mod tests {
 
         let (sock1, mut sock2) = UnixStream::pair().unwrap();
 
-        let token = reactor.register(sock1.as_fd(), Interest::READABLE).unwrap();
+        let token = reactor
+            .register(sock1.as_fd(), Interest::READABLE, TriggerMode::Level)
+            .unwrap();
 
         sock2.write_all(b"HELLO").unwrap();
 
@@ -2094,7 +2234,9 @@ mod tests {
 
         sock1.set_nonblocking(true).unwrap();
 
-        let token = reactor.register(sock1.as_fd(), Interest::READABLE).unwrap();
+        let token = reactor
+            .register(sock1.as_fd(), Interest::READABLE, TriggerMode::Level)
+            .unwrap();
 
         sock2.write_all(b"HELLO").unwrap();
 
@@ -2140,10 +2282,12 @@ mod tests {
         let (sock1, sock2) = UnixStream::pair().unwrap();
         let (reader, writer) = std::io::pipe().unwrap();
 
-        let hangup_token = reactor.register(sock1.as_fd(), Interest::READABLE).unwrap();
+        let hangup_token = reactor
+            .register(sock1.as_fd(), Interest::READABLE, TriggerMode::Level)
+            .unwrap();
 
         let error_token = reactor
-            .register(writer.as_fd(), Interest::WRITABLE)
+            .register(writer.as_fd(), Interest::WRITABLE, TriggerMode::Level)
             .unwrap();
 
         // Generate hangup on the socket.
@@ -2184,9 +2328,13 @@ mod tests {
         let (sock1, _peer1) = UnixStream::pair().unwrap();
         let (sock2, mut peer2) = UnixStream::pair().unwrap();
 
-        let token1 = reactor.register(sock1.as_fd(), Interest::WRITABLE).unwrap();
+        let token1 = reactor
+            .register(sock1.as_fd(), Interest::WRITABLE, TriggerMode::Level)
+            .unwrap();
 
-        let token2 = reactor.register(sock2.as_fd(), Interest::READABLE).unwrap();
+        let token2 = reactor
+            .register(sock2.as_fd(), Interest::READABLE, TriggerMode::Level)
+            .unwrap();
 
         assert_eq!(reactor.poll(&mut ev, Some(Duration::ZERO)).unwrap(), 1);
 
@@ -2227,9 +2375,13 @@ mod tests {
         let (sock1, _peer1) = UnixStream::pair().unwrap();
         let (sock2, mut peer2) = UnixStream::pair().unwrap();
 
-        let token1 = reactor.register(sock1.as_fd(), Interest::WRITABLE).unwrap();
+        let token1 = reactor
+            .register(sock1.as_fd(), Interest::WRITABLE, TriggerMode::Level)
+            .unwrap();
 
-        let token2 = reactor.register(sock2.as_fd(), Interest::READABLE).unwrap();
+        let token2 = reactor
+            .register(sock2.as_fd(), Interest::READABLE, TriggerMode::Level)
+            .unwrap();
 
         assert_eq!(reactor.poll(&mut ev, Some(Duration::ZERO)).unwrap(), 1);
 
@@ -2319,7 +2471,7 @@ mod tests {
         let (socket, mut peer) = UnixStream::pair().unwrap();
 
         let token = reactor
-            .register(socket.as_fd(), Interest::READABLE)
+            .register(socket.as_fd(), Interest::READABLE, TriggerMode::Level)
             .unwrap();
 
         peer.write_all(b"HELLO").unwrap();
@@ -2357,7 +2509,7 @@ mod tests {
         let (socket, mut peer) = UnixStream::pair().unwrap();
 
         let token = reactor
-            .register(socket.as_fd(), Interest::READABLE)
+            .register(socket.as_fd(), Interest::READABLE, TriggerMode::Level)
             .unwrap();
 
         let (counter, waker) = new_counting_waker();
@@ -2408,7 +2560,11 @@ mod tests {
         let (socket, mut peer) = UnixStream::pair().unwrap();
 
         let token = reactor
-            .register(socket.as_fd(), Interest::READABLE | Interest::WRITABLE)
+            .register(
+                socket.as_fd(),
+                Interest::READABLE | Interest::WRITABLE,
+                TriggerMode::Level,
+            )
             .unwrap();
 
         let (read_counter, read_waker) = new_counting_waker();
@@ -2484,7 +2640,11 @@ mod tests {
 
         for (fd, terminal) in cases {
             let token = reactor
-                .register(fd, Interest::READABLE | Interest::WRITABLE)
+                .register(
+                    fd,
+                    Interest::READABLE | Interest::WRITABLE,
+                    TriggerMode::Level,
+                )
                 .unwrap();
 
             let (read_counter, read_waker) = new_counting_waker();
@@ -2556,7 +2716,11 @@ mod tests {
         let (socket, mut peer) = UnixStream::pair().unwrap();
 
         let token = reactor
-            .register(socket.as_fd(), Interest::READABLE | Interest::WRITABLE)
+            .register(
+                socket.as_fd(),
+                Interest::READABLE | Interest::WRITABLE,
+                TriggerMode::Level,
+            )
             .unwrap();
 
         let (read_counter, read_waker) = new_counting_waker();
@@ -2615,7 +2779,11 @@ mod tests {
         let (socket, _peer) = UnixStream::pair().unwrap();
 
         let token = reactor
-            .register(socket.as_fd(), Interest::READABLE | Interest::WRITABLE)
+            .register(
+                socket.as_fd(),
+                Interest::READABLE | Interest::WRITABLE,
+                TriggerMode::Level,
+            )
             .unwrap();
 
         let (read_counter, read_waker) = new_counting_waker();
@@ -2673,7 +2841,9 @@ mod tests {
 
         let interest = Interest::READABLE | Interest::WRITABLE;
 
-        let token = reactor.register(socket.as_fd(), interest).unwrap();
+        let token = reactor
+            .register(socket.as_fd(), interest, TriggerMode::Level)
+            .unwrap();
 
         let (read_counter, read_waker) = new_counting_waker();
         let (write_counter, write_waker) = new_counting_waker();
@@ -2720,7 +2890,7 @@ mod tests {
         // Restore kernel state.
         reactor
             .epoll
-            .add(socket.as_fd(), interest, token.as_raw())
+            .add(socket.as_fd(), interest, token.as_raw(), TriggerMode::Level)
             .unwrap();
 
         // Successful deregistration should still find both wakers.
@@ -2782,7 +2952,7 @@ mod tests {
         let (socket, mut peer) = UnixStream::pair().unwrap();
 
         let token = reactor
-            .register(socket.as_fd(), Interest::READABLE)
+            .register(socket.as_fd(), Interest::READABLE, TriggerMode::Level)
             .unwrap();
 
         let wakes = Arc::new(AtomicUsize::new(0));
@@ -2858,7 +3028,7 @@ mod tests {
         let (socket2, _peer2) = UnixStream::pair().unwrap();
 
         let token2 = reactor
-            .register(socket2.as_fd(), Interest::READABLE)
+            .register(socket2.as_fd(), Interest::READABLE, TriggerMode::Level)
             .unwrap();
 
         let fourth = make_waker();

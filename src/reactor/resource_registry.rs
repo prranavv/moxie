@@ -131,7 +131,7 @@ mod tests {
 
     use crate::reactor::{
         interest::Interest, readiness::Readiness, resource_entry::ResourceEntry,
-        resource_registry::ResourceRegistry, token::Token,
+        resource_registry::ResourceRegistry, token::Token, trigger_mode::TriggerMode,
     };
 
     #[test]
@@ -151,7 +151,7 @@ mod tests {
         let fd: RawFd = 5;
         let interest = Interest::READABLE;
 
-        let re = ResourceEntry::new(token, fd, interest);
+        let re = ResourceEntry::new(token, fd, interest, TriggerMode::Level);
         resource_registry.insert(re).unwrap();
 
         assert_eq!(resource_registry.len(), 1);
@@ -166,19 +166,19 @@ mod tests {
         let token = Token::from_raw(1);
         let fd: RawFd = 5;
         let interest = Interest::READABLE;
-        let re = ResourceEntry::new(token, fd, interest);
+        let re = ResourceEntry::new(token, fd, interest, TriggerMode::Level);
         resource_registry.insert(re).unwrap();
 
         let token = Token::from_raw(2);
         let fd: RawFd = 6;
         let interest = Interest::WRITABLE;
-        let re = ResourceEntry::new(token, fd, interest);
+        let re = ResourceEntry::new(token, fd, interest, TriggerMode::Level);
         resource_registry.insert(re).unwrap();
 
         let token = Token::from_raw(3);
         let fd: RawFd = 7;
         let interest = Interest::READABLE | Interest::WRITABLE;
-        let re = ResourceEntry::new(token, fd, interest);
+        let re = ResourceEntry::new(token, fd, interest, TriggerMode::Level);
         resource_registry.insert(re).unwrap();
         assert_eq!(resource_registry.len(), 3);
 
@@ -195,13 +195,13 @@ mod tests {
         let token = Token::from_raw(1);
         let fd: RawFd = 5;
         let interest = Interest::READABLE;
-        let re = ResourceEntry::new(token, fd, interest);
+        let re = ResourceEntry::new(token, fd, interest, TriggerMode::Level);
         resource_registry.insert(re).unwrap();
 
         let token = Token::from_raw(1);
         let fd: RawFd = 5;
         let interest = Interest::READABLE;
-        let re = ResourceEntry::new(token, fd, interest);
+        let re = ResourceEntry::new(token, fd, interest, TriggerMode::Level);
         let err = resource_registry.insert(re).unwrap_err();
 
         assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
@@ -218,7 +218,7 @@ mod tests {
         let token = Token::from_raw(1);
         let fd: RawFd = 5;
         let interest = Interest::READABLE;
-        let re = ResourceEntry::new(token, fd, interest);
+        let re = ResourceEntry::new(token, fd, interest, TriggerMode::Level);
         resource_registry.insert(re).unwrap();
 
         let entry = resource_registry.get(token).unwrap();
@@ -239,7 +239,7 @@ mod tests {
         let token = Token::from_raw(1);
         let fd: RawFd = 5;
         let interest = Interest::READABLE;
-        let re = ResourceEntry::new(token, fd, interest);
+        let re = ResourceEntry::new(token, fd, interest, TriggerMode::Level);
         resource_registry.insert(re).unwrap();
 
         let x = resource_registry.get(Token::from_raw(99));
@@ -262,13 +262,13 @@ mod tests {
         let token1 = Token::from_raw(1);
         let fd: RawFd = 5;
         let interest = Interest::READABLE;
-        let re = ResourceEntry::new(token1, fd, interest);
+        let re = ResourceEntry::new(token1, fd, interest, TriggerMode::Level);
         resource_registry.insert(re).unwrap();
 
         let token = Token::from_raw(2);
         let fd: RawFd = 6;
         let interest = Interest::WRITABLE;
-        let re = ResourceEntry::new(token, fd, interest);
+        let re = ResourceEntry::new(token, fd, interest, TriggerMode::Level);
         resource_registry.insert(re).unwrap();
 
         resource_registry
@@ -294,7 +294,7 @@ mod tests {
         let token1 = Token::from_raw(1);
         let fd: RawFd = 5;
         let interest = Interest::READABLE;
-        let re = ResourceEntry::new(token1, fd, interest);
+        let re = ResourceEntry::new(token1, fd, interest, TriggerMode::Level);
         resource_registry.insert(re).unwrap();
 
         let err = resource_registry
@@ -317,13 +317,13 @@ mod tests {
         let token1 = Token::from_raw(1);
         let fd: RawFd = 5;
         let interest = Interest::READABLE;
-        let re = ResourceEntry::new(token1, fd, interest);
+        let re = ResourceEntry::new(token1, fd, interest, TriggerMode::Level);
         resource_registry.insert(re).unwrap();
 
         let token = Token::from_raw(2);
         let fd: RawFd = 6;
         let interest = Interest::WRITABLE;
-        let re = ResourceEntry::new(token, fd, interest);
+        let re = ResourceEntry::new(token, fd, interest, TriggerMode::Level);
         resource_registry.insert(re).unwrap();
 
         let entry = resource_registry.remove(token1).unwrap();
@@ -347,7 +347,7 @@ mod tests {
         let token1 = Token::from_raw(1);
         let fd: RawFd = 5;
         let interest = Interest::READABLE;
-        let re = ResourceEntry::new(token1, fd, interest);
+        let re = ResourceEntry::new(token1, fd, interest, TriggerMode::Level);
         resource_registry.insert(re).unwrap();
 
         let entry = resource_registry.remove(Token::from_raw(111));
@@ -374,7 +374,7 @@ mod tests {
         let token1 = Token::from_raw(1);
         let fd: RawFd = 5;
         let interest = Interest::READABLE;
-        let re = ResourceEntry::new(token1, fd, interest);
+        let re = ResourceEntry::new(token1, fd, interest, TriggerMode::Level);
         resource_registry.insert(re).unwrap();
 
         resource_registry
@@ -394,7 +394,7 @@ mod tests {
         let token1 = Token::from_raw(2);
         let fd: RawFd = 6;
         let interest = Interest::READABLE | Interest::WRITABLE;
-        let re = ResourceEntry::new(token1, fd, interest);
+        let re = ResourceEntry::new(token1, fd, interest, TriggerMode::Level);
         resource_registry.insert(re).unwrap();
 
         let entry = resource_registry.remove(token1).unwrap();
@@ -421,11 +421,17 @@ mod tests {
                 token1,
                 5,
                 Interest::READABLE | Interest::WRITABLE,
+                TriggerMode::Level,
             ))
             .unwrap();
 
         registry
-            .insert(ResourceEntry::new(token2, 6, Interest::READABLE))
+            .insert(ResourceEntry::new(
+                token2,
+                6,
+                Interest::READABLE,
+                TriggerMode::Level,
+            ))
             .unwrap();
 
         assert_eq!(registry.readiness(token1), Some(Readiness::EMPTY));
@@ -469,7 +475,12 @@ mod tests {
         let unknown = Token::from_raw(99);
 
         registry
-            .insert(ResourceEntry::new(token, 5, Interest::READABLE))
+            .insert(ResourceEntry::new(
+                token,
+                5,
+                Interest::READABLE,
+                TriggerMode::Level,
+            ))
             .unwrap();
 
         assert!(registry.add_readiness(token, Readiness::READABLE));

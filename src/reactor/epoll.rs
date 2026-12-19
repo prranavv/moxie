@@ -6,11 +6,11 @@ use std::{
 };
 
 use libc::{
-    EINTR, EPOLL_CLOEXEC, EPOLL_CTL_ADD, EPOLL_CTL_DEL, EPOLL_CTL_MOD, EPOLLERR, EPOLLHUP, EPOLLIN,
-    EPOLLOUT,
+    EINTR, EPOLL_CLOEXEC, EPOLL_CTL_ADD, EPOLL_CTL_DEL, EPOLL_CTL_MOD, EPOLLERR, EPOLLET, EPOLLHUP,
+    EPOLLIN, EPOLLOUT,
 };
 
-use crate::reactor::{event::Event, interest::Interest};
+use crate::reactor::{event::Event, interest::Interest, trigger_mode::TriggerMode};
 
 pub(crate) struct Epoll {
     fd: OwnedFd,
@@ -29,13 +29,17 @@ pub(crate) struct EventBuffer {
     len: usize,
 }
 
-const fn to_epoll_events(interest: Interest) -> u32 {
+const fn to_epoll_events(interest: Interest, mode: TriggerMode) -> u32 {
     let mut bitmask: u32 = 0;
     if interest.is_readable() {
         bitmask = bitmask | EPOLLIN as u32;
     };
     if interest.is_writable() {
         bitmask = bitmask | EPOLLOUT as u32;
+    }
+    match mode {
+        TriggerMode::Edge => bitmask = bitmask | EPOLLET as u32,
+        TriggerMode::Level => {}
     }
     bitmask
 }
@@ -126,8 +130,14 @@ impl Epoll {
         Ok(Self { fd: owned })
     }
 
-    pub(crate) fn add(&self, fd: BorrowedFd<'_>, interest: Interest, token: u64) -> io::Result<()> {
-        let bitmask = to_epoll_events(interest);
+    pub(crate) fn add(
+        &self,
+        fd: BorrowedFd<'_>,
+        interest: Interest,
+        token: u64,
+        mode: TriggerMode,
+    ) -> io::Result<()> {
+        let bitmask = to_epoll_events(interest, mode);
         let mut event = libc::epoll_event {
             events: bitmask,
             u64: token,
@@ -156,8 +166,9 @@ impl Epoll {
         fd: BorrowedFd<'_>,
         interest: Interest,
         token: u64,
+        mode: TriggerMode,
     ) -> io::Result<()> {
-        let bitmask = to_epoll_events(interest);
+        let bitmask = to_epoll_events(interest, mode);
         let mut event = libc::epoll_event {
             events: bitmask,
             u64: token,
@@ -261,8 +272,8 @@ mod tests {
     };
 
     use libc::{
-        EEXIST, EINVAL, ENOENT, EPERM, EPOLLERR, EPOLLHUP, EPOLLIN, EPOLLOUT, EPOLLPRI, EPOLLRDHUP,
-        F_GETFD, FD_CLOEXEC,
+        EEXIST, EINVAL, ENOENT, EPERM, EPOLLERR, EPOLLET, EPOLLHUP, EPOLLIN, EPOLLOUT, EPOLLPRI,
+        EPOLLRDHUP, F_GETFD, FD_CLOEXEC,
     };
     use static_assertions::{assert_impl_all, assert_not_impl_any};
 
@@ -270,6 +281,7 @@ mod tests {
         epoll::{Epoll, EventBuffer, from_epoll_event, to_epoll_events, to_epoll_timeout},
         event::Event,
         interest::Interest,
+        trigger_mode::TriggerMode,
     };
 
     #[test]
@@ -309,13 +321,14 @@ mod tests {
 
         let (sock1, _sock2) = UnixStream::pair().unwrap();
 
-        e.add(sock1.as_fd(), Interest::READABLE, 42).unwrap();
+        e.add(sock1.as_fd(), Interest::READABLE, 42, TriggerMode::Level)
+            .unwrap();
     }
 
     #[test]
     fn test_readable_to_epoll_events() {
         let interest = Interest::READABLE;
-        let x = to_epoll_events(interest);
+        let x = to_epoll_events(interest, TriggerMode::Level);
 
         assert_eq!(x, EPOLLIN as u32)
     }
@@ -323,7 +336,7 @@ mod tests {
     #[test]
     fn test_writable_to_epoll_events() {
         let interest = Interest::WRITABLE;
-        let x = to_epoll_events(interest);
+        let x = to_epoll_events(interest, TriggerMode::Level);
 
         assert_eq!(x, EPOLLOUT as u32)
     }
@@ -333,7 +346,7 @@ mod tests {
         let readable = Interest::READABLE;
         let writable = Interest::WRITABLE;
         let combined = readable | writable;
-        let x = to_epoll_events(combined);
+        let x = to_epoll_events(combined, TriggerMode::Level);
         let y = EPOLLIN | EPOLLOUT;
         assert_eq!(x, y as u32);
     }
@@ -508,7 +521,8 @@ mod tests {
 
         let (sock1, _sock2) = UnixStream::pair().unwrap();
 
-        e.add(sock1.as_fd(), Interest::WRITABLE, 42).unwrap();
+        e.add(sock1.as_fd(), Interest::WRITABLE, 42, TriggerMode::Level)
+            .unwrap();
     }
 
     #[test]
@@ -517,8 +531,13 @@ mod tests {
 
         let (sock1, _sock2) = UnixStream::pair().unwrap();
 
-        e.add(sock1.as_fd(), Interest::WRITABLE | Interest::READABLE, 42)
-            .unwrap();
+        e.add(
+            sock1.as_fd(),
+            Interest::WRITABLE | Interest::READABLE,
+            42,
+            TriggerMode::Level,
+        )
+        .unwrap();
     }
 
     #[test]
@@ -527,8 +546,11 @@ mod tests {
 
         let (sock1, _sock2) = UnixStream::pair().unwrap();
 
-        e.add(sock1.as_fd(), Interest::READABLE, 42).unwrap();
-        let err = e.add(sock1.as_fd(), Interest::WRITABLE, 99).unwrap_err();
+        e.add(sock1.as_fd(), Interest::READABLE, 42, TriggerMode::Level)
+            .unwrap();
+        let err = e
+            .add(sock1.as_fd(), Interest::WRITABLE, 99, TriggerMode::Level)
+            .unwrap_err();
         assert_eq!(err.raw_os_error(), Some(EEXIST))
     }
 
@@ -536,7 +558,9 @@ mod tests {
     fn test_add_unsupported_fd() {
         let e = Epoll::new().unwrap();
         let file = std::fs::File::open(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml")).unwrap();
-        let err = e.add(file.as_fd(), Interest::READABLE, 99).unwrap_err();
+        let err = e
+            .add(file.as_fd(), Interest::READABLE, 99, TriggerMode::Level)
+            .unwrap_err();
         assert_eq!(err.raw_os_error(), Some(EPERM))
     }
 
@@ -548,10 +572,17 @@ mod tests {
         let (sock2, _sock22) = UnixStream::pair().unwrap();
         let (sock3, _sock33) = UnixStream::pair().unwrap();
 
-        e.add(sock1.as_fd(), Interest::READABLE, 1).unwrap();
-        e.add(sock2.as_fd(), Interest::WRITABLE, 2).unwrap();
-        e.add(sock3.as_fd(), Interest::WRITABLE | Interest::READABLE, 3)
+        e.add(sock1.as_fd(), Interest::READABLE, 1, TriggerMode::Level)
             .unwrap();
+        e.add(sock2.as_fd(), Interest::WRITABLE, 2, TriggerMode::Level)
+            .unwrap();
+        e.add(
+            sock3.as_fd(),
+            Interest::WRITABLE | Interest::READABLE,
+            3,
+            TriggerMode::Level,
+        )
+        .unwrap();
     }
 
     #[test]
@@ -560,7 +591,8 @@ mod tests {
 
         let (mut sock1, mut sock2) = UnixStream::pair().unwrap();
 
-        e.add(sock1.as_fd(), Interest::READABLE, 42).unwrap();
+        e.add(sock1.as_fd(), Interest::READABLE, 42, TriggerMode::Level)
+            .unwrap();
         drop(e);
 
         sock2.write_all(b"HELLO").unwrap();
@@ -580,7 +612,9 @@ mod tests {
         let e = Epoll::new().unwrap();
         let d = e.fd.as_fd();
 
-        let err = e.add(d, Interest::READABLE, 99).unwrap_err();
+        let err = e
+            .add(d, Interest::READABLE, 99, TriggerMode::Level)
+            .unwrap_err();
         assert_eq!(err.raw_os_error(), Some(EINVAL))
     }
 
@@ -590,9 +624,11 @@ mod tests {
 
         let (sock1, _sock2) = UnixStream::pair().unwrap();
 
-        e.add(sock1.as_fd(), Interest::READABLE, 42).unwrap();
+        e.add(sock1.as_fd(), Interest::READABLE, 42, TriggerMode::Level)
+            .unwrap();
 
-        e.modify(sock1.as_fd(), Interest::WRITABLE, 42).unwrap();
+        e.modify(sock1.as_fd(), Interest::WRITABLE, 42, TriggerMode::Level)
+            .unwrap();
     }
 
     #[test]
@@ -601,10 +637,16 @@ mod tests {
 
         let (sock1, _sock2) = UnixStream::pair().unwrap();
 
-        e.add(sock1.as_fd(), Interest::READABLE, 42).unwrap();
-
-        e.modify(sock1.as_fd(), Interest::WRITABLE | Interest::READABLE, 42)
+        e.add(sock1.as_fd(), Interest::READABLE, 42, TriggerMode::Level)
             .unwrap();
+
+        e.modify(
+            sock1.as_fd(),
+            Interest::WRITABLE | Interest::READABLE,
+            42,
+            TriggerMode::Level,
+        )
+        .unwrap();
     }
 
     #[test]
@@ -613,9 +655,11 @@ mod tests {
 
         let (sock1, _sock2) = UnixStream::pair().unwrap();
 
-        e.add(sock1.as_fd(), Interest::READABLE, 42).unwrap();
+        e.add(sock1.as_fd(), Interest::READABLE, 42, TriggerMode::Level)
+            .unwrap();
 
-        e.modify(sock1.as_fd(), Interest::READABLE, 99).unwrap();
+        e.modify(sock1.as_fd(), Interest::READABLE, 99, TriggerMode::Level)
+            .unwrap();
     }
 
     #[test]
@@ -624,12 +668,20 @@ mod tests {
 
         let (sock1, _sock2) = UnixStream::pair().unwrap();
 
-        e.add(sock1.as_fd(), Interest::READABLE, 42).unwrap();
-
-        e.modify(sock1.as_fd(), Interest::WRITABLE, 43).unwrap();
-        e.modify(sock1.as_fd(), Interest::WRITABLE | Interest::READABLE, 44)
+        e.add(sock1.as_fd(), Interest::READABLE, 42, TriggerMode::Level)
             .unwrap();
-        e.modify(sock1.as_fd(), Interest::READABLE, 45).unwrap();
+
+        e.modify(sock1.as_fd(), Interest::WRITABLE, 43, TriggerMode::Level)
+            .unwrap();
+        e.modify(
+            sock1.as_fd(),
+            Interest::WRITABLE | Interest::READABLE,
+            44,
+            TriggerMode::Level,
+        )
+        .unwrap();
+        e.modify(sock1.as_fd(), Interest::READABLE, 45, TriggerMode::Level)
+            .unwrap();
     }
 
     #[test]
@@ -637,7 +689,9 @@ mod tests {
         let e = Epoll::new().unwrap();
 
         let (sock1, _sock2) = UnixStream::pair().unwrap();
-        let err = e.modify(sock1.as_fd(), Interest::READABLE, 42).unwrap_err();
+        let err = e
+            .modify(sock1.as_fd(), Interest::READABLE, 42, TriggerMode::Level)
+            .unwrap_err();
         assert_eq!(err.raw_os_error(), Some(ENOENT))
     }
 
@@ -646,10 +700,16 @@ mod tests {
         let e = Epoll::new().unwrap();
 
         let (mut sock1, mut sock2) = UnixStream::pair().unwrap();
-        e.add(sock1.as_fd(), Interest::READABLE, 42).unwrap();
-
-        e.modify(sock1.as_fd(), Interest::WRITABLE | Interest::READABLE, 44)
+        e.add(sock1.as_fd(), Interest::READABLE, 42, TriggerMode::Level)
             .unwrap();
+
+        e.modify(
+            sock1.as_fd(),
+            Interest::WRITABLE | Interest::READABLE,
+            44,
+            TriggerMode::Level,
+        )
+        .unwrap();
         drop(e);
 
         sock1
@@ -669,7 +729,8 @@ mod tests {
         let e = Epoll::new().unwrap();
 
         let (sock1, _sock2) = UnixStream::pair().unwrap();
-        e.add(sock1.as_fd(), Interest::READABLE, 42).unwrap();
+        e.add(sock1.as_fd(), Interest::READABLE, 42, TriggerMode::Level)
+            .unwrap();
         e.delete(sock1.as_fd()).unwrap();
     }
 
@@ -687,7 +748,8 @@ mod tests {
         let e = Epoll::new().unwrap();
 
         let (sock1, _sock2) = UnixStream::pair().unwrap();
-        e.add(sock1.as_fd(), Interest::READABLE, 42).unwrap();
+        e.add(sock1.as_fd(), Interest::READABLE, 42, TriggerMode::Level)
+            .unwrap();
         e.delete(sock1.as_fd()).unwrap();
 
         let err = e.delete(sock1.as_fd()).unwrap_err();
@@ -699,10 +761,12 @@ mod tests {
         let e = Epoll::new().unwrap();
 
         let (sock1, _sock2) = UnixStream::pair().unwrap();
-        e.add(sock1.as_fd(), Interest::READABLE, 42).unwrap();
+        e.add(sock1.as_fd(), Interest::READABLE, 42, TriggerMode::Level)
+            .unwrap();
         e.delete(sock1.as_fd()).unwrap();
 
-        e.add(sock1.as_fd(), Interest::WRITABLE, 99).unwrap();
+        e.add(sock1.as_fd(), Interest::WRITABLE, 99, TriggerMode::Level)
+            .unwrap();
     }
 
     #[test]
@@ -713,15 +777,22 @@ mod tests {
         let (sock2, _sock22) = UnixStream::pair().unwrap();
         let (sock3, _sock33) = UnixStream::pair().unwrap();
 
-        e.add(sock1.as_fd(), Interest::READABLE, 1).unwrap();
-        e.add(sock2.as_fd(), Interest::READABLE, 2).unwrap();
-        e.add(sock3.as_fd(), Interest::READABLE, 3).unwrap();
+        e.add(sock1.as_fd(), Interest::READABLE, 1, TriggerMode::Level)
+            .unwrap();
+        e.add(sock2.as_fd(), Interest::READABLE, 2, TriggerMode::Level)
+            .unwrap();
+        e.add(sock3.as_fd(), Interest::READABLE, 3, TriggerMode::Level)
+            .unwrap();
 
         e.delete(sock2.as_fd()).unwrap();
 
-        e.modify(sock1.as_fd(), Interest::WRITABLE, 1).unwrap();
-        e.modify(sock3.as_fd(), Interest::WRITABLE, 1).unwrap();
-        let err = e.modify(sock2.as_fd(), Interest::WRITABLE, 1).unwrap_err();
+        e.modify(sock1.as_fd(), Interest::WRITABLE, 1, TriggerMode::Level)
+            .unwrap();
+        e.modify(sock3.as_fd(), Interest::WRITABLE, 1, TriggerMode::Level)
+            .unwrap();
+        let err = e
+            .modify(sock2.as_fd(), Interest::WRITABLE, 1, TriggerMode::Level)
+            .unwrap_err();
         assert_eq!(err.raw_os_error(), Some(ENOENT))
     }
 
@@ -730,10 +801,13 @@ mod tests {
         let e = Epoll::new().unwrap();
 
         let (sock1, _sock2) = UnixStream::pair().unwrap();
-        e.add(sock1.as_fd(), Interest::READABLE, 42).unwrap();
+        e.add(sock1.as_fd(), Interest::READABLE, 42, TriggerMode::Level)
+            .unwrap();
         e.delete(sock1.as_fd()).unwrap();
 
-        let err = e.modify(sock1.as_fd(), Interest::WRITABLE, 1).unwrap_err();
+        let err = e
+            .modify(sock1.as_fd(), Interest::WRITABLE, 1, TriggerMode::Level)
+            .unwrap_err();
         assert_eq!(err.raw_os_error(), Some(ENOENT))
     }
 
@@ -742,7 +816,8 @@ mod tests {
         let e = Epoll::new().unwrap();
 
         let (mut sock1, mut sock2) = UnixStream::pair().unwrap();
-        e.add(sock1.as_fd(), Interest::READABLE, 42).unwrap();
+        e.add(sock1.as_fd(), Interest::READABLE, 42, TriggerMode::Level)
+            .unwrap();
 
         e.delete(sock1.as_fd()).unwrap();
 
@@ -971,7 +1046,9 @@ mod tests {
         let allocation_cap = ev.raw_events.capacity();
         let ptr = ev.raw_events.as_ptr();
 
-        epoll.add(sock1.as_fd(), Interest::WRITABLE, 42).unwrap();
+        epoll
+            .add(sock1.as_fd(), Interest::WRITABLE, 42, TriggerMode::Level)
+            .unwrap();
         let result = epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
         assert_eq!(result, 1);
         assert_eq!(ev.len(), 1);
@@ -982,7 +1059,9 @@ mod tests {
 
         epoll.delete(sock1.as_fd()).unwrap();
 
-        epoll.add(sock2.as_fd(), Interest::WRITABLE, 99).unwrap();
+        epoll
+            .add(sock2.as_fd(), Interest::WRITABLE, 99, TriggerMode::Level)
+            .unwrap();
         let result = epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
         assert_eq!(result, 1);
 
@@ -1017,7 +1096,9 @@ mod tests {
         let allocation_cap = ev.raw_events.capacity();
         let ptr = ev.raw_events.as_ptr();
 
-        epoll.add(sock1.as_fd(), Interest::WRITABLE, 42).unwrap();
+        epoll
+            .add(sock1.as_fd(), Interest::WRITABLE, 42, TriggerMode::Level)
+            .unwrap();
 
         let result = epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
         assert_eq!(result, 1);
@@ -1048,7 +1129,9 @@ mod tests {
 
         let (sock1, mut sock11) = UnixStream::pair().unwrap();
 
-        epoll.add(sock1.as_fd(), Interest::READABLE, 42).unwrap();
+        epoll
+            .add(sock1.as_fd(), Interest::READABLE, 42, TriggerMode::Level)
+            .unwrap();
 
         sock11.write_all(b"HELLO").unwrap();
 
@@ -1076,7 +1159,9 @@ mod tests {
 
         let (sock1, _sock11) = UnixStream::pair().unwrap();
 
-        epoll.add(sock1.as_fd(), Interest::WRITABLE, 42).unwrap();
+        epoll
+            .add(sock1.as_fd(), Interest::WRITABLE, 42, TriggerMode::Level)
+            .unwrap();
 
         let result = epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
         assert_eq!(result, 1);
@@ -1103,7 +1188,12 @@ mod tests {
         let (sock1, mut sock11) = UnixStream::pair().unwrap();
 
         epoll
-            .add(sock1.as_fd(), Interest::WRITABLE | Interest::READABLE, 42)
+            .add(
+                sock1.as_fd(),
+                Interest::WRITABLE | Interest::READABLE,
+                42,
+                TriggerMode::Level,
+            )
             .unwrap();
 
         sock11.write_all(b"HELLO").unwrap();
@@ -1132,7 +1222,9 @@ mod tests {
 
         let (sock1, _sock11) = UnixStream::pair().unwrap();
 
-        epoll.add(sock1.as_fd(), Interest::READABLE, 42).unwrap();
+        epoll
+            .add(sock1.as_fd(), Interest::READABLE, 42, TriggerMode::Level)
+            .unwrap();
         let result = epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
 
         assert_eq!(result, 0);
@@ -1151,7 +1243,9 @@ mod tests {
 
         let (sock1, mut sock11) = UnixStream::pair().unwrap();
 
-        epoll.add(sock1.as_fd(), Interest::READABLE, 42).unwrap();
+        epoll
+            .add(sock1.as_fd(), Interest::READABLE, 42, TriggerMode::Level)
+            .unwrap();
         sock11.write_all(b"HELLO").unwrap();
         let result = epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
 
@@ -1213,7 +1307,9 @@ mod tests {
 
         let (mut sock1, mut sock11) = UnixStream::pair().unwrap();
 
-        epoll.add(sock1.as_fd(), Interest::READABLE, 42).unwrap();
+        epoll
+            .add(sock1.as_fd(), Interest::READABLE, 42, TriggerMode::Level)
+            .unwrap();
 
         sock11.write_all(b"HELLO").unwrap();
         let result = epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
@@ -1257,7 +1353,9 @@ mod tests {
 
         let (sock1, sock11) = UnixStream::pair().unwrap();
 
-        epoll.add(sock1.as_fd(), Interest::READABLE, 42).unwrap();
+        epoll
+            .add(sock1.as_fd(), Interest::READABLE, 42, TriggerMode::Level)
+            .unwrap();
 
         drop(sock11);
 
@@ -1283,7 +1381,9 @@ mod tests {
         let epoll = Epoll::new().unwrap();
 
         let (reader, writer) = std::io::pipe().unwrap();
-        epoll.add(writer.as_fd(), Interest::WRITABLE, 42).unwrap();
+        epoll
+            .add(writer.as_fd(), Interest::WRITABLE, 42, TriggerMode::Level)
+            .unwrap();
         drop(reader);
 
         let result = epoll.wait(&mut ev, Some(Duration::from_secs(1))).unwrap();
@@ -1311,7 +1411,9 @@ mod tests {
         let tokens = [u64::MIN, 42, u32::MAX as u64, u32::MAX as u64 + 1, u64::MAX];
 
         for token in tokens {
-            epoll.add(sock1.as_fd(), Interest::WRITABLE, token).unwrap();
+            epoll
+                .add(sock1.as_fd(), Interest::WRITABLE, token, TriggerMode::Level)
+                .unwrap();
             let result = epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
             assert_eq!(result, 1);
             assert_eq!(ev.len(), 1);
@@ -1436,7 +1538,9 @@ mod tests {
         let epoll = Epoll::new().unwrap();
         let (sock1, _sock11) = UnixStream::pair().unwrap();
 
-        epoll.add(sock1.as_fd(), Interest::READABLE, 42).unwrap();
+        epoll
+            .add(sock1.as_fd(), Interest::READABLE, 42, TriggerMode::Level)
+            .unwrap();
 
         let start = Instant::now();
         let timeout = Duration::from_millis(50);
@@ -1459,7 +1563,9 @@ mod tests {
         let epoll = Epoll::new().unwrap();
         let (sock1, _sock11) = UnixStream::pair().unwrap();
 
-        epoll.add(sock1.as_fd(), Interest::WRITABLE, 42).unwrap();
+        epoll
+            .add(sock1.as_fd(), Interest::WRITABLE, 42, TriggerMode::Level)
+            .unwrap();
 
         let start = Instant::now();
         let timeout = Duration::from_secs(2);
@@ -1489,9 +1595,12 @@ mod tests {
         let (sock2, _sock22) = UnixStream::pair().unwrap();
         let (sock3, _sock33) = UnixStream::pair().unwrap();
 
-        e.add(sock1.as_fd(), Interest::WRITABLE, 1).unwrap();
-        e.add(sock2.as_fd(), Interest::WRITABLE, 2).unwrap();
-        e.add(sock3.as_fd(), Interest::WRITABLE, 3).unwrap();
+        e.add(sock1.as_fd(), Interest::WRITABLE, 1, TriggerMode::Level)
+            .unwrap();
+        e.add(sock2.as_fd(), Interest::WRITABLE, 2, TriggerMode::Level)
+            .unwrap();
+        e.add(sock3.as_fd(), Interest::WRITABLE, 3, TriggerMode::Level)
+            .unwrap();
 
         let result = e.wait(&mut ev, Some(Duration::ZERO)).unwrap();
 
@@ -1523,9 +1632,12 @@ mod tests {
         let (sock2, _sock22) = UnixStream::pair().unwrap();
         let (sock3, _sock33) = UnixStream::pair().unwrap();
 
-        e.add(sock1.as_fd(), Interest::WRITABLE, 1).unwrap();
-        e.add(sock2.as_fd(), Interest::WRITABLE, 2).unwrap();
-        e.add(sock3.as_fd(), Interest::WRITABLE, 3).unwrap();
+        e.add(sock1.as_fd(), Interest::WRITABLE, 1, TriggerMode::Level)
+            .unwrap();
+        e.add(sock2.as_fd(), Interest::WRITABLE, 2, TriggerMode::Level)
+            .unwrap();
+        e.add(sock3.as_fd(), Interest::WRITABLE, 3, TriggerMode::Level)
+            .unwrap();
 
         let result = e.wait(&mut ev, Some(Duration::ZERO)).unwrap();
 
@@ -1559,9 +1671,12 @@ mod tests {
         let (sock2, _sock22) = UnixStream::pair().unwrap();
         let (sock3, _sock33) = UnixStream::pair().unwrap();
 
-        e.add(sock1.as_fd(), Interest::WRITABLE, 1).unwrap();
-        e.add(sock2.as_fd(), Interest::WRITABLE, 2).unwrap();
-        e.add(sock3.as_fd(), Interest::WRITABLE, 3).unwrap();
+        e.add(sock1.as_fd(), Interest::WRITABLE, 1, TriggerMode::Level)
+            .unwrap();
+        e.add(sock2.as_fd(), Interest::WRITABLE, 2, TriggerMode::Level)
+            .unwrap();
+        e.add(sock3.as_fd(), Interest::WRITABLE, 3, TriggerMode::Level)
+            .unwrap();
 
         let mut hashset: HashSet<u64> = HashSet::new();
 
@@ -1606,11 +1721,19 @@ mod tests {
         let (sock3, mut sock33) = UnixStream::pair().unwrap();
         let (sock4, _sock44) = UnixStream::pair().unwrap();
 
-        e.add(sock1.as_fd(), Interest::READABLE, 1).unwrap();
-        e.add(sock2.as_fd(), Interest::WRITABLE, 2).unwrap();
-        e.add(sock3.as_fd(), Interest::WRITABLE | Interest::READABLE, 3)
+        e.add(sock1.as_fd(), Interest::READABLE, 1, TriggerMode::Level)
             .unwrap();
-        e.add(sock4.as_fd(), Interest::READABLE, 4).unwrap();
+        e.add(sock2.as_fd(), Interest::WRITABLE, 2, TriggerMode::Level)
+            .unwrap();
+        e.add(
+            sock3.as_fd(),
+            Interest::WRITABLE | Interest::READABLE,
+            3,
+            TriggerMode::Level,
+        )
+        .unwrap();
+        e.add(sock4.as_fd(), Interest::READABLE, 4, TriggerMode::Level)
+            .unwrap();
 
         sock11.write_all(b"HELLO").unwrap();
         sock33.write_all(b"HELLO").unwrap();
@@ -1708,12 +1831,16 @@ mod tests {
 
         let (sock1, _sock11) = UnixStream::pair().unwrap();
 
-        epoll.add(sock1.as_fd(), Interest::READABLE, 42).unwrap();
+        epoll
+            .add(sock1.as_fd(), Interest::READABLE, 42, TriggerMode::Level)
+            .unwrap();
 
         let result = epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
         assert_eq!(result, 0);
 
-        epoll.modify(sock1.as_fd(), Interest::WRITABLE, 42).unwrap();
+        epoll
+            .modify(sock1.as_fd(), Interest::WRITABLE, 42, TriggerMode::Level)
+            .unwrap();
 
         let result = epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
         assert_eq!(result, 1);
@@ -1738,7 +1865,9 @@ mod tests {
 
         let (sock1, mut sock11) = UnixStream::pair().unwrap();
 
-        epoll.add(sock1.as_fd(), Interest::WRITABLE, 42).unwrap();
+        epoll
+            .add(sock1.as_fd(), Interest::WRITABLE, 42, TriggerMode::Level)
+            .unwrap();
 
         let result = epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
         assert_eq!(result, 1);
@@ -1752,7 +1881,9 @@ mod tests {
         assert!(!event.is_error());
         drop(iter);
 
-        epoll.modify(sock1.as_fd(), Interest::READABLE, 42).unwrap();
+        epoll
+            .modify(sock1.as_fd(), Interest::READABLE, 42, TriggerMode::Level)
+            .unwrap();
 
         let result = epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
         assert_eq!(result, 0);
@@ -1778,7 +1909,9 @@ mod tests {
 
         let (sock1, _sock11) = UnixStream::pair().unwrap();
 
-        epoll.add(sock1.as_fd(), Interest::WRITABLE, 42).unwrap();
+        epoll
+            .add(sock1.as_fd(), Interest::WRITABLE, 42, TriggerMode::Level)
+            .unwrap();
 
         let result = epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
         assert_eq!(result, 1);
@@ -1792,7 +1925,9 @@ mod tests {
         assert!(!event.is_error());
         drop(iter);
 
-        epoll.modify(sock1.as_fd(), Interest::WRITABLE, 99).unwrap();
+        epoll
+            .modify(sock1.as_fd(), Interest::WRITABLE, 99, TriggerMode::Level)
+            .unwrap();
         let result = epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
         assert_eq!(result, 1);
         let mut iter = ev.iter();
@@ -1806,7 +1941,12 @@ mod tests {
         drop(iter);
 
         epoll
-            .modify(sock1.as_fd(), Interest::WRITABLE, u64::MAX)
+            .modify(
+                sock1.as_fd(),
+                Interest::WRITABLE,
+                u64::MAX,
+                TriggerMode::Level,
+            )
             .unwrap();
         let result = epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
         assert_eq!(result, 1);
@@ -1828,7 +1968,9 @@ mod tests {
 
         let (sock1, mut sock11) = UnixStream::pair().unwrap();
 
-        epoll.add(sock1.as_fd(), Interest::READABLE, 42).unwrap();
+        epoll
+            .add(sock1.as_fd(), Interest::READABLE, 42, TriggerMode::Level)
+            .unwrap();
 
         sock11.write_all(b"HELLO").unwrap();
         sock1
@@ -1848,7 +1990,12 @@ mod tests {
         drop(iter);
 
         epoll
-            .modify(sock1.as_fd(), Interest::WRITABLE | Interest::READABLE, 42)
+            .modify(
+                sock1.as_fd(),
+                Interest::WRITABLE | Interest::READABLE,
+                42,
+                TriggerMode::Level,
+            )
             .unwrap();
         let result = epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
         assert_eq!(result, 1);
@@ -1862,7 +2009,9 @@ mod tests {
         assert!(!event.is_error());
         drop(iter);
 
-        epoll.modify(sock1.as_fd(), Interest::WRITABLE, 42).unwrap();
+        epoll
+            .modify(sock1.as_fd(), Interest::WRITABLE, 42, TriggerMode::Level)
+            .unwrap();
         let result = epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
         assert_eq!(result, 1);
         let mut iter = ev.iter();
@@ -1883,7 +2032,9 @@ mod tests {
 
         let (sock1, _sock11) = UnixStream::pair().unwrap();
 
-        epoll.add(sock1.as_fd(), Interest::WRITABLE, 42).unwrap();
+        epoll
+            .add(sock1.as_fd(), Interest::WRITABLE, 42, TriggerMode::Level)
+            .unwrap();
 
         let result = epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
         assert_eq!(result, 1);
@@ -1915,9 +2066,15 @@ mod tests {
         let (sock2, _sock22) = UnixStream::pair().unwrap();
         let (sock3, _sock33) = UnixStream::pair().unwrap();
 
-        epoll.add(sock1.as_fd(), Interest::WRITABLE, 1).unwrap();
-        epoll.add(sock2.as_fd(), Interest::WRITABLE, 2).unwrap();
-        epoll.add(sock3.as_fd(), Interest::WRITABLE, 3).unwrap();
+        epoll
+            .add(sock1.as_fd(), Interest::WRITABLE, 1, TriggerMode::Level)
+            .unwrap();
+        epoll
+            .add(sock2.as_fd(), Interest::WRITABLE, 2, TriggerMode::Level)
+            .unwrap();
+        epoll
+            .add(sock3.as_fd(), Interest::WRITABLE, 3, TriggerMode::Level)
+            .unwrap();
 
         let result = epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
         assert_eq!(result, 3);
@@ -1976,7 +2133,9 @@ mod tests {
         let epoll = Epoll::new().unwrap();
 
         let (sock1, mut sock11) = UnixStream::pair().unwrap();
-        epoll.add(sock1.as_fd(), Interest::WRITABLE, 42).unwrap();
+        epoll
+            .add(sock1.as_fd(), Interest::WRITABLE, 42, TriggerMode::Level)
+            .unwrap();
 
         let result = epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
         assert_eq!(result, 1);
@@ -1998,7 +2157,9 @@ mod tests {
         assert!(ev.is_empty());
         assert_eq!(ev.iter().next(), None);
 
-        epoll.add(sock1.as_fd(), Interest::READABLE, 99).unwrap();
+        epoll
+            .add(sock1.as_fd(), Interest::READABLE, 99, TriggerMode::Level)
+            .unwrap();
         let result = epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
         assert_eq!(result, 0);
         assert_eq!(ev.len(), 0);
@@ -2025,7 +2186,9 @@ mod tests {
         let epoll = Epoll::new().unwrap();
 
         let (sock1, _sock11) = UnixStream::pair().unwrap();
-        epoll.add(sock1.as_fd(), Interest::WRITABLE, 42).unwrap();
+        epoll
+            .add(sock1.as_fd(), Interest::WRITABLE, 42, TriggerMode::Level)
+            .unwrap();
 
         let result = epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
         assert_eq!(result, 1);
@@ -2054,7 +2217,9 @@ mod tests {
         let epoll = Epoll::new().unwrap();
 
         let (sock1, _sock11) = UnixStream::pair().unwrap();
-        epoll.add(sock1.as_fd(), Interest::WRITABLE, 42).unwrap();
+        epoll
+            .add(sock1.as_fd(), Interest::WRITABLE, 42, TriggerMode::Level)
+            .unwrap();
 
         let clone = sock1.try_clone().unwrap();
 
@@ -2102,8 +2267,12 @@ mod tests {
         let (sock1, _sock11) = UnixStream::pair().unwrap();
         let (sock2, _sock22) = UnixStream::pair().unwrap();
 
-        epoll1.add(sock1.as_fd(), Interest::WRITABLE, 42).unwrap();
-        epoll2.add(sock2.as_fd(), Interest::WRITABLE, 99).unwrap();
+        epoll1
+            .add(sock1.as_fd(), Interest::WRITABLE, 42, TriggerMode::Level)
+            .unwrap();
+        epoll2
+            .add(sock2.as_fd(), Interest::WRITABLE, 99, TriggerMode::Level)
+            .unwrap();
 
         let result = epoll1.wait(&mut ev, Some(Duration::ZERO)).unwrap();
         assert_eq!(result, 1);
@@ -2158,8 +2327,12 @@ mod tests {
 
         let (sock1, mut sock11) = UnixStream::pair().unwrap();
 
-        epoll1.add(sock1.as_fd(), Interest::READABLE, 42).unwrap();
-        epoll2.add(sock1.as_fd(), Interest::WRITABLE, 99).unwrap();
+        epoll1
+            .add(sock1.as_fd(), Interest::READABLE, 42, TriggerMode::Level)
+            .unwrap();
+        epoll2
+            .add(sock1.as_fd(), Interest::WRITABLE, 99, TriggerMode::Level)
+            .unwrap();
 
         let result = epoll1.wait(&mut ev, Some(Duration::ZERO)).unwrap();
         assert_eq!(result, 0);
@@ -2220,5 +2393,43 @@ mod tests {
     fn test_event_buffer_traits() {
         assert_impl_all!(EventBuffer: Send, Sync);
         assert_not_impl_any!(EventBuffer: Copy);
+    }
+
+    #[test]
+    fn test_to_epoll_events_trigger_modes() {
+        let cases = [
+            (Interest::READABLE, TriggerMode::Level, EPOLLIN as u32),
+            (Interest::WRITABLE, TriggerMode::Level, EPOLLOUT as u32),
+            (
+                Interest::READABLE | Interest::WRITABLE,
+                TriggerMode::Level,
+                EPOLLIN as u32 | EPOLLOUT as u32,
+            ),
+            (
+                Interest::READABLE,
+                TriggerMode::Edge,
+                EPOLLIN as u32 | EPOLLET as u32,
+            ),
+            (
+                Interest::WRITABLE,
+                TriggerMode::Edge,
+                EPOLLOUT as u32 | EPOLLET as u32,
+            ),
+            (
+                Interest::READABLE | Interest::WRITABLE,
+                TriggerMode::Edge,
+                EPOLLIN as u32 | EPOLLOUT as u32 | EPOLLET as u32,
+            ),
+        ];
+
+        for (interest, mode, expected) in cases {
+            assert_eq!(
+                to_epoll_events(interest, mode),
+                expected,
+                "Incorrect flags for {:?} with {:?}",
+                interest,
+                mode
+            );
+        }
     }
 }

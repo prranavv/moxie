@@ -7,6 +7,7 @@ use crate::reactor::{
     interest::Interest,
     readiness::{Direction, Readiness, ReadinessSnapshot},
     token::Token,
+    trigger_mode::TriggerMode,
 };
 
 pub(crate) struct ResourceEntry {
@@ -18,10 +19,16 @@ pub(crate) struct ResourceEntry {
     write_waker: Option<Waker>,
     read_generation: u64,
     write_generation: u64,
+    mode: TriggerMode,
 }
 
 impl ResourceEntry {
-    pub(crate) const fn new(token: Token, fd: RawFd, interest: Interest) -> Self {
+    pub(crate) const fn new(
+        token: Token,
+        fd: RawFd,
+        interest: Interest,
+        mode: TriggerMode,
+    ) -> Self {
         Self {
             token,
             fd,
@@ -31,6 +38,7 @@ impl ResourceEntry {
             write_waker: None,
             read_generation: 0,
             write_generation: 0,
+            mode,
         }
     }
 
@@ -52,6 +60,10 @@ impl ResourceEntry {
 
     pub(crate) const fn readiness(&self) -> Readiness {
         self.readiness
+    }
+
+    pub(crate) const fn mode(&self) -> TriggerMode {
+        self.mode
     }
 
     pub(crate) fn add_readiness(&mut self, readiness: Readiness) {
@@ -172,6 +184,7 @@ mod tests {
         readiness::{Direction, Readiness, ReadinessSnapshot},
         resource_entry::ResourceEntry,
         token::Token,
+        trigger_mode::TriggerMode,
     };
 
     #[test]
@@ -180,7 +193,7 @@ mod tests {
         let fd: RawFd = 5;
         let interest = Interest::READABLE;
 
-        let re = ResourceEntry::new(token, fd, interest);
+        let re = ResourceEntry::new(token, fd, interest, TriggerMode::Level);
         assert_eq!(re.fd(), fd);
         assert_eq!(re.interest(), interest);
         assert_eq!(re.token(), token);
@@ -192,7 +205,7 @@ mod tests {
         let fd: RawFd = 5;
         let interest = Interest::READABLE;
 
-        let mut re = ResourceEntry::new(token, fd, interest);
+        let mut re = ResourceEntry::new(token, fd, interest, TriggerMode::Level);
         re.set_interest(Interest::WRITABLE);
 
         assert_eq!(re.interest(), Interest::WRITABLE);
@@ -206,7 +219,7 @@ mod tests {
         let fd: RawFd = 5;
         let interest = Interest::READABLE;
 
-        let mut re = ResourceEntry::new(token, fd, interest);
+        let mut re = ResourceEntry::new(token, fd, interest, TriggerMode::Level);
         re.set_interest(Interest::WRITABLE | Interest::READABLE);
 
         assert_eq!(re.interest(), Interest::WRITABLE | Interest::READABLE);
@@ -226,7 +239,7 @@ mod tests {
         let fd: RawFd = 5;
         let interest = Interest::READABLE;
 
-        let mut re = ResourceEntry::new(token, fd, interest);
+        let mut re = ResourceEntry::new(token, fd, interest, TriggerMode::Level);
 
         re.set_interest(Interest::WRITABLE);
 
@@ -255,12 +268,23 @@ mod tests {
 
     #[test]
     fn test_resource_entry_initial_readiness() {
-        let re1 = ResourceEntry::new(Token::from_raw(1), 5, Interest::READABLE);
-        let re2 = ResourceEntry::new(Token::from_raw(2), 6, Interest::WRITABLE);
+        let re1 = ResourceEntry::new(
+            Token::from_raw(1),
+            5,
+            Interest::READABLE,
+            TriggerMode::Level,
+        );
+        let re2 = ResourceEntry::new(
+            Token::from_raw(2),
+            6,
+            Interest::WRITABLE,
+            TriggerMode::Level,
+        );
         let re3 = ResourceEntry::new(
             Token::from_raw(3),
             7,
             Interest::READABLE | Interest::WRITABLE,
+            TriggerMode::Level,
         );
 
         assert_eq!(re1.readiness(), Readiness::EMPTY);
@@ -275,7 +299,12 @@ mod tests {
 
     #[test]
     fn test_resource_entry_add_readiness() {
-        let mut re1 = ResourceEntry::new(Token::from_raw(1), 5, Interest::READABLE);
+        let mut re1 = ResourceEntry::new(
+            Token::from_raw(1),
+            5,
+            Interest::READABLE,
+            TriggerMode::Level,
+        );
         assert_eq!(re1.readiness(), Readiness::EMPTY);
 
         re1.add_readiness(Readiness::READABLE);
@@ -299,7 +328,12 @@ mod tests {
 
     #[test]
     fn test_resource_entry_add_readiness_idempotence() {
-        let mut re1 = ResourceEntry::new(Token::from_raw(1), 5, Interest::READABLE);
+        let mut re1 = ResourceEntry::new(
+            Token::from_raw(1),
+            5,
+            Interest::READABLE,
+            TriggerMode::Level,
+        );
         assert_eq!(re1.readiness(), Readiness::EMPTY);
 
         re1.add_readiness(Readiness::EMPTY);
@@ -331,7 +365,12 @@ mod tests {
 
     #[test]
     fn test_resource_entry_clear_readiness() {
-        let mut re1 = ResourceEntry::new(Token::from_raw(1), 5, Interest::READABLE);
+        let mut re1 = ResourceEntry::new(
+            Token::from_raw(1),
+            5,
+            Interest::READABLE,
+            TriggerMode::Level,
+        );
         assert_eq!(re1.readiness(), Readiness::EMPTY);
         re1.add_readiness(Readiness::READABLE);
         re1.add_readiness(Readiness::WRITABLE);
@@ -374,6 +413,7 @@ mod tests {
             Token::from_raw(1),
             5,
             Interest::READABLE | Interest::WRITABLE,
+            TriggerMode::Level,
         );
 
         let combined = Readiness::READABLE.union(Readiness::WRITABLE);
@@ -413,7 +453,7 @@ mod tests {
         let fd: RawFd = 5;
         let interest = Interest::READABLE | Interest::WRITABLE;
 
-        let mut re1 = ResourceEntry::new(token, fd, interest);
+        let mut re1 = ResourceEntry::new(token, fd, interest, TriggerMode::Level);
 
         re1.add_readiness(Readiness::READABLE);
         assert_eq!(re1.readiness(), Readiness::READABLE);
@@ -457,7 +497,12 @@ mod tests {
 
     #[test]
     fn test_resource_entry_initial_wakers() {
-        let mut re = ResourceEntry::new(Token::from_raw(1), 5, Interest::READABLE);
+        let mut re = ResourceEntry::new(
+            Token::from_raw(1),
+            5,
+            Interest::READABLE,
+            TriggerMode::Level,
+        );
         assert!(re.take_waker(Direction::Read).is_none());
         assert!(re.take_waker(Direction::Write).is_none());
         let (x, y) = re.take_all_wakers();
@@ -482,7 +527,12 @@ mod tests {
 
     #[test]
     fn test_resource_entry_waker_registration_and_replacement() {
-        let mut resource_entry = ResourceEntry::new(Token::from_raw(1), 5, Interest::READABLE);
+        let mut resource_entry = ResourceEntry::new(
+            Token::from_raw(1),
+            5,
+            Interest::READABLE,
+            TriggerMode::Level,
+        );
 
         let read_counter1 = Arc::new(CountingWaker::default());
         let read_counter2 = Arc::new(CountingWaker::default());
@@ -553,6 +603,7 @@ mod tests {
                 Token::from_raw(1),
                 5,
                 Interest::READABLE | Interest::WRITABLE,
+                TriggerMode::Level,
             );
 
             let (read_counter, read_waker) = new_counting_waker();
@@ -605,6 +656,7 @@ mod tests {
             Token::from_raw(1),
             5,
             Interest::READABLE | Interest::WRITABLE,
+            TriggerMode::Level,
         );
 
         let (read_counter, read_waker) = new_counting_waker();
@@ -645,7 +697,12 @@ mod tests {
     fn test_resource_entry_poll_readiness() {
         let token = Token::from_raw(42);
 
-        let mut entry = ResourceEntry::new(token, 5, Interest::READABLE | Interest::WRITABLE);
+        let mut entry = ResourceEntry::new(
+            token,
+            5,
+            Interest::READABLE | Interest::WRITABLE,
+            TriggerMode::Level,
+        );
 
         let (counter1, waker1) = new_counting_waker();
         let (counter2, waker2) = new_counting_waker();
@@ -706,7 +763,12 @@ mod tests {
         for readiness in terminal_cases {
             let token = Token::from_raw(42);
 
-            let mut entry = ResourceEntry::new(token, 5, Interest::READABLE | Interest::WRITABLE);
+            let mut entry = ResourceEntry::new(
+                token,
+                5,
+                Interest::READABLE | Interest::WRITABLE,
+                TriggerMode::Level,
+            );
 
             let (read_counter, read_waker) = new_counting_waker();
             let (write_counter, write_waker) = new_counting_waker();
@@ -749,6 +811,7 @@ mod tests {
             Token::from_raw(1),
             5,
             Interest::READABLE | Interest::WRITABLE,
+            TriggerMode::Level,
         );
 
         assert_eq!(entry.read_generation, 0);
@@ -778,7 +841,12 @@ mod tests {
     fn test_resource_entry_directional_snapshots() {
         let token = Token::from_raw(42);
 
-        let mut entry = ResourceEntry::new(token, 5, Interest::READABLE | Interest::WRITABLE);
+        let mut entry = ResourceEntry::new(
+            token,
+            5,
+            Interest::READABLE | Interest::WRITABLE,
+            TriggerMode::Level,
+        );
 
         entry.add_readiness(Readiness::READABLE);
         entry.add_readiness(Readiness::READABLE);
@@ -821,6 +889,7 @@ mod tests {
             Token::from_raw(1),
             5,
             Interest::READABLE | Interest::WRITABLE,
+            TriggerMode::Level,
         );
 
         let terminal = Readiness::ERROR.union(Readiness::HANGUP);
@@ -856,7 +925,12 @@ mod tests {
 
     #[test]
     fn test_resource_entry_rejects_stale_snapshot() {
-        let mut entry = ResourceEntry::new(Token::from_raw(1), 5, Interest::READABLE);
+        let mut entry = ResourceEntry::new(
+            Token::from_raw(1),
+            5,
+            Interest::READABLE,
+            TriggerMode::Level,
+        );
 
         let (_, waker) = new_counting_waker();
 
@@ -895,6 +969,7 @@ mod tests {
             Token::from_raw(1),
             5,
             Interest::READABLE | Interest::WRITABLE,
+            TriggerMode::Level,
         );
 
         let (_, read_waker) = new_counting_waker();
