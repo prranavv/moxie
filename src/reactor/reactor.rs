@@ -217,12 +217,22 @@ mod tests {
             fd::{AsFd, AsRawFd},
             unix::net::UnixStream,
         },
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+        task::{Poll, Wake, Waker},
         time::Duration,
     };
 
     use crate::reactor::{
-        epoll::EventBuffer, event::Event, interest::Interest, reactor::Reactor,
-        readiness::Readiness, token::Token, token_allocator::TokenAllocator,
+        epoll::EventBuffer,
+        event::Event,
+        interest::Interest,
+        reactor::Reactor,
+        readiness::{Direction, Readiness, ReadinessSnapshot},
+        token::Token,
+        token_allocator::TokenAllocator,
     };
     use libc::{EEXIST, ENOENT, EPERM};
     use static_assertions::assert_impl_all;
@@ -2267,5 +2277,606 @@ mod tests {
         assert_eq!(registry.readiness(token2), Some(Readiness::EMPTY));
 
         assert_eq!(registry.len(), 2);
+    }
+
+    fn new_counting_waker() -> (Arc<CountingWaker>, Waker) {
+        let counter = Arc::new(CountingWaker::default());
+        let waker = Waker::from(counter.clone());
+        (counter, waker)
+    }
+
+    fn wake_count(counter: &CountingWaker) -> usize {
+        counter.wakes.load(Ordering::Relaxed)
+    }
+
+    fn expect_snapshot(poll: Poll<ReadinessSnapshot>) -> ReadinessSnapshot {
+        match poll {
+            Poll::Ready(snapshot) => snapshot,
+            Poll::Pending => panic!("Expected readiness, got Pending"),
+        }
+    }
+
+    #[derive(Default)]
+    struct CountingWaker {
+        wakes: AtomicUsize,
+    }
+
+    impl Wake for CountingWaker {
+        fn wake(self: Arc<Self>) {
+            self.wakes.fetch_add(1, Ordering::Relaxed);
+        }
+
+        fn wake_by_ref(self: &Arc<Self>) {
+            self.wakes.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    #[test]
+    fn test_reactor_readiness_before_waker_registration() {
+        let reactor = Reactor::new().unwrap();
+        let mut buffer = EventBuffer::new(4).unwrap();
+
+        let (socket, mut peer) = UnixStream::pair().unwrap();
+
+        let token = reactor
+            .register(socket.as_fd(), Interest::READABLE)
+            .unwrap();
+
+        peer.write_all(b"HELLO").unwrap();
+
+        let count = reactor.poll(&mut buffer, Some(Duration::ZERO)).unwrap();
+
+        assert_eq!(count, 1);
+
+        assert_eq!(reactor.readiness(token).unwrap(), Some(Readiness::READABLE),);
+
+        let (counter, waker) = new_counting_waker();
+
+        let poll = reactor
+            .poll_readiness(token, Direction::Read, &waker)
+            .unwrap();
+
+        let snapshot = expect_snapshot(poll);
+
+        assert_eq!(snapshot.token(), token);
+        assert_eq!(snapshot.direction(), Direction::Read);
+        assert_eq!(snapshot.readiness(), Readiness::READABLE);
+        assert_eq!(snapshot.generation(), 1);
+
+        assert_eq!(wake_count(&counter), 0);
+
+        // A Ready result must not leave a registered waker.
+        assert!(!reactor.clear_waker(token, Direction::Read).unwrap());
+    }
+
+    #[test]
+    fn test_reactor_waker_registration_before_readiness() {
+        let reactor = Reactor::new().unwrap();
+        let mut buffer = EventBuffer::new(4).unwrap();
+
+        let (socket, mut peer) = UnixStream::pair().unwrap();
+
+        let token = reactor
+            .register(socket.as_fd(), Interest::READABLE)
+            .unwrap();
+
+        let (counter, waker) = new_counting_waker();
+
+        let poll = reactor
+            .poll_readiness(token, Direction::Read, &waker)
+            .unwrap();
+
+        assert!(matches!(poll, Poll::Pending));
+        assert_eq!(wake_count(&counter), 0);
+
+        let count = reactor.poll(&mut buffer, Some(Duration::ZERO)).unwrap();
+
+        assert_eq!(count, 0);
+        assert_eq!(wake_count(&counter), 0);
+
+        peer.write_all(b"HELLO").unwrap();
+
+        let count = reactor.poll(&mut buffer, Some(Duration::ZERO)).unwrap();
+
+        assert_eq!(count, 1);
+        assert_eq!(wake_count(&counter), 1);
+
+        let poll = reactor
+            .poll_readiness(token, Direction::Read, &waker)
+            .unwrap();
+
+        let snapshot = expect_snapshot(poll);
+
+        assert_eq!(snapshot.token(), token);
+        assert_eq!(snapshot.readiness(), Readiness::READABLE);
+        assert_eq!(snapshot.generation(), 1);
+
+        // The socket remains readable because data hasn't been consumed.
+        let count = reactor.poll(&mut buffer, Some(Duration::ZERO)).unwrap();
+
+        assert_eq!(count, 1);
+
+        // The previously registered waker was consumed.
+        assert_eq!(wake_count(&counter), 1);
+    }
+
+    #[test]
+    fn test_reactor_directional_wake_notifications() {
+        let reactor = Reactor::new().unwrap();
+        let mut buffer = EventBuffer::new(4).unwrap();
+
+        let (socket, mut peer) = UnixStream::pair().unwrap();
+
+        let token = reactor
+            .register(socket.as_fd(), Interest::READABLE | Interest::WRITABLE)
+            .unwrap();
+
+        let (read_counter, read_waker) = new_counting_waker();
+        let (write_counter, write_waker) = new_counting_waker();
+
+        let poll = reactor
+            .poll_readiness(token, Direction::Read, &read_waker)
+            .unwrap();
+
+        assert!(matches!(poll, Poll::Pending));
+
+        let poll = reactor
+            .poll_readiness(token, Direction::Write, &write_waker)
+            .unwrap();
+
+        assert!(matches!(poll, Poll::Pending));
+
+        let count = reactor.poll(&mut buffer, Some(Duration::ZERO)).unwrap();
+
+        assert_eq!(count, 1);
+
+        // Initially, only writable readiness is available.
+        assert_eq!(wake_count(&read_counter), 0);
+        assert_eq!(wake_count(&write_counter), 1);
+
+        assert_eq!(reactor.readiness(token).unwrap(), Some(Readiness::WRITABLE),);
+
+        peer.write_all(b"HELLO").unwrap();
+
+        let count = reactor.poll(&mut buffer, Some(Duration::ZERO)).unwrap();
+
+        assert_eq!(count, 1);
+
+        assert_eq!(wake_count(&read_counter), 1);
+        assert_eq!(wake_count(&write_counter), 1);
+
+        assert_eq!(
+            reactor.readiness(token).unwrap(),
+            Some(Readiness::READABLE.union(Readiness::WRITABLE)),
+        );
+
+        let poll = reactor
+            .poll_readiness(token, Direction::Read, &read_waker)
+            .unwrap();
+
+        let snapshot = expect_snapshot(poll);
+
+        assert_eq!(snapshot.readiness(), Readiness::READABLE);
+
+        let poll = reactor
+            .poll_readiness(token, Direction::Write, &write_waker)
+            .unwrap();
+
+        let snapshot = expect_snapshot(poll);
+
+        assert_eq!(snapshot.readiness(), Readiness::WRITABLE);
+    }
+
+    #[test]
+    fn test_reactor_terminal_events_wake_both_directions() {
+        let reactor = Reactor::new().unwrap();
+        let mut buffer = EventBuffer::new(4).unwrap();
+
+        let (socket, peer) = UnixStream::pair().unwrap();
+        let (reader, writer) = std::io::pipe().unwrap();
+
+        let cases = [
+            (socket.as_fd(), Readiness::HANGUP),
+            (writer.as_fd(), Readiness::ERROR),
+        ];
+
+        let mut registrations = Vec::new();
+
+        for (fd, terminal) in cases {
+            let token = reactor
+                .register(fd, Interest::READABLE | Interest::WRITABLE)
+                .unwrap();
+
+            let (read_counter, read_waker) = new_counting_waker();
+            let (write_counter, write_waker) = new_counting_waker();
+
+            let poll = reactor
+                .poll_readiness(token, Direction::Read, &read_waker)
+                .unwrap();
+
+            assert!(matches!(poll, Poll::Pending));
+
+            let poll = reactor
+                .poll_readiness(token, Direction::Write, &write_waker)
+                .unwrap();
+
+            assert!(matches!(poll, Poll::Pending));
+
+            registrations.push((
+                token,
+                terminal,
+                read_counter,
+                read_waker,
+                write_counter,
+                write_waker,
+            ));
+        }
+
+        drop(peer);
+        drop(reader);
+
+        let count = reactor
+            .poll(&mut buffer, Some(Duration::from_secs(1)))
+            .unwrap();
+
+        assert_eq!(count, 2);
+
+        for (token, terminal, read_counter, read_waker, write_counter, write_waker) in registrations
+        {
+            assert_eq!(wake_count(&read_counter), 1);
+            assert_eq!(wake_count(&write_counter), 1);
+
+            let readiness = reactor.readiness(token).unwrap().unwrap();
+
+            assert!(readiness.contains(terminal));
+
+            let poll = reactor
+                .poll_readiness(token, Direction::Read, &read_waker)
+                .unwrap();
+
+            let snapshot = expect_snapshot(poll);
+
+            assert!(snapshot.readiness().contains(terminal));
+
+            let poll = reactor
+                .poll_readiness(token, Direction::Write, &write_waker)
+                .unwrap();
+
+            let snapshot = expect_snapshot(poll);
+
+            assert!(snapshot.readiness().contains(terminal));
+        }
+    }
+
+    #[test]
+    fn test_reactor_clear_waker() {
+        let reactor = Reactor::new().unwrap();
+        let mut buffer = EventBuffer::new(4).unwrap();
+
+        let (socket, mut peer) = UnixStream::pair().unwrap();
+
+        let token = reactor
+            .register(socket.as_fd(), Interest::READABLE | Interest::WRITABLE)
+            .unwrap();
+
+        let (read_counter, read_waker) = new_counting_waker();
+        let (write_counter, write_waker) = new_counting_waker();
+
+        let poll = reactor
+            .poll_readiness(token, Direction::Read, &read_waker)
+            .unwrap();
+
+        assert!(matches!(poll, Poll::Pending));
+
+        let poll = reactor
+            .poll_readiness(token, Direction::Write, &write_waker)
+            .unwrap();
+
+        assert!(matches!(poll, Poll::Pending));
+
+        assert!(reactor.clear_waker(token, Direction::Read).unwrap());
+
+        assert!(!reactor.clear_waker(token, Direction::Read).unwrap());
+
+        assert!(
+            !reactor
+                .clear_waker(Token::from_raw(99), Direction::Read)
+                .unwrap()
+        );
+
+        assert_eq!(wake_count(&read_counter), 0);
+        assert_eq!(wake_count(&write_counter), 0);
+
+        peer.write_all(b"HELLO").unwrap();
+
+        let count = reactor.poll(&mut buffer, Some(Duration::ZERO)).unwrap();
+
+        assert_eq!(count, 1);
+
+        // The removed read waker must not be woken.
+        assert_eq!(wake_count(&read_counter), 0);
+
+        // The write waker was unaffected by clearing the read waker.
+        assert_eq!(wake_count(&write_counter), 1);
+
+        assert_eq!(
+            reactor.readiness(token).unwrap(),
+            Some(Readiness::READABLE.union(Readiness::WRITABLE)),
+        );
+
+        assert!(!reactor.clear_waker(token, Direction::Write).unwrap());
+    }
+
+    #[test]
+    fn test_reactor_deregister_wakes_pending_tasks() {
+        let reactor = Reactor::new().unwrap();
+        let mut buffer = EventBuffer::new(4).unwrap();
+
+        let (socket, _peer) = UnixStream::pair().unwrap();
+
+        let token = reactor
+            .register(socket.as_fd(), Interest::READABLE | Interest::WRITABLE)
+            .unwrap();
+
+        let (read_counter, read_waker) = new_counting_waker();
+        let (write_counter, write_waker) = new_counting_waker();
+
+        let poll = reactor
+            .poll_readiness(token, Direction::Read, &read_waker)
+            .unwrap();
+
+        assert!(matches!(poll, Poll::Pending));
+
+        let poll = reactor
+            .poll_readiness(token, Direction::Write, &write_waker)
+            .unwrap();
+
+        assert!(matches!(poll, Poll::Pending));
+
+        reactor.deregister(socket.as_fd(), token).unwrap();
+
+        assert_eq!(wake_count(&read_counter), 1);
+        assert_eq!(wake_count(&write_counter), 1);
+
+        assert!(reactor.lookup(token).unwrap().is_none());
+        assert!(reactor.readiness(token).unwrap().is_none());
+
+        let err = reactor
+            .poll_readiness(token, Direction::Read, &read_waker)
+            .unwrap_err();
+
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
+
+        let err = reactor
+            .poll_readiness(token, Direction::Write, &write_waker)
+            .unwrap_err();
+
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
+
+        assert!(!reactor.clear_waker(token, Direction::Read).unwrap());
+
+        assert!(!reactor.clear_waker(token, Direction::Write).unwrap());
+
+        let count = reactor.poll(&mut buffer, Some(Duration::ZERO)).unwrap();
+
+        assert_eq!(count, 0);
+
+        assert_eq!(wake_count(&read_counter), 1);
+        assert_eq!(wake_count(&write_counter), 1);
+    }
+
+    #[test]
+    fn test_reactor_failed_deregister_preserves_wakers() {
+        let reactor = Reactor::new().unwrap();
+
+        let (socket, peer) = UnixStream::pair().unwrap();
+
+        let interest = Interest::READABLE | Interest::WRITABLE;
+
+        let token = reactor.register(socket.as_fd(), interest).unwrap();
+
+        let (read_counter, read_waker) = new_counting_waker();
+        let (write_counter, write_waker) = new_counting_waker();
+
+        let poll = reactor
+            .poll_readiness(token, Direction::Read, &read_waker)
+            .unwrap();
+
+        assert!(matches!(poll, Poll::Pending));
+
+        let poll = reactor
+            .poll_readiness(token, Direction::Write, &write_waker)
+            .unwrap();
+
+        assert!(matches!(poll, Poll::Pending));
+
+        // Unknown token.
+        let err = reactor
+            .deregister(socket.as_fd(), Token::from_raw(99))
+            .unwrap_err();
+
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
+
+        // Descriptor mismatch.
+        let err = reactor.deregister(peer.as_fd(), token).unwrap_err();
+
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+
+        // Deliberately create a kernel/registry inconsistency.
+        reactor.epoll.delete(socket.as_fd()).unwrap();
+
+        let err = reactor.deregister(socket.as_fd(), token).unwrap_err();
+
+        assert_eq!(err.raw_os_error(), Some(libc::ENOENT));
+
+        assert_eq!(wake_count(&read_counter), 0);
+        assert_eq!(wake_count(&write_counter), 0);
+
+        assert_eq!(
+            reactor.lookup(token).unwrap(),
+            Some((socket.as_raw_fd(), interest)),
+        );
+
+        // Restore kernel state.
+        reactor
+            .epoll
+            .add(socket.as_fd(), interest, token.as_raw())
+            .unwrap();
+
+        // Successful deregistration should still find both wakers.
+        reactor.deregister(socket.as_fd(), token).unwrap();
+
+        assert_eq!(wake_count(&read_counter), 1);
+        assert_eq!(wake_count(&write_counter), 1);
+
+        assert!(reactor.lookup(token).unwrap().is_none());
+    }
+
+    struct LockCheckingWaker {
+        reactor: std::sync::Weak<Reactor>,
+        wakes: Arc<AtomicUsize>,
+        drops: Arc<AtomicUsize>,
+        violations: Arc<AtomicUsize>,
+    }
+
+    impl LockCheckingWaker {
+        fn check_lock(&self) {
+            if let Some(reactor) = self.reactor.upgrade() {
+                let available = reactor.registry.try_lock().is_ok();
+
+                if !available {
+                    self.violations.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        }
+    }
+
+    impl Wake for LockCheckingWaker {
+        fn wake(self: Arc<Self>) {
+            self.check_lock();
+
+            self.wakes.fetch_add(1, Ordering::Relaxed);
+        }
+
+        fn wake_by_ref(self: &Arc<Self>) {
+            self.check_lock();
+
+            self.wakes.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    impl Drop for LockCheckingWaker {
+        fn drop(&mut self) {
+            self.check_lock();
+
+            self.drops.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    #[test]
+    fn test_reactor_waker_callbacks_outside_registry_lock() {
+        let reactor = Arc::new(Reactor::new().unwrap());
+
+        let mut buffer = EventBuffer::new(4).unwrap();
+
+        let (socket, mut peer) = UnixStream::pair().unwrap();
+
+        let token = reactor
+            .register(socket.as_fd(), Interest::READABLE)
+            .unwrap();
+
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let drops = Arc::new(AtomicUsize::new(0));
+        let violations = Arc::new(AtomicUsize::new(0));
+
+        let make_waker = || {
+            Waker::from(Arc::new(LockCheckingWaker {
+                reactor: Arc::downgrade(&reactor),
+                wakes: wakes.clone(),
+                drops: drops.clone(),
+                violations: violations.clone(),
+            }))
+        };
+
+        // Register the first waker.
+        let first = make_waker();
+
+        let poll = reactor
+            .poll_readiness(token, Direction::Read, &first)
+            .unwrap();
+
+        assert!(matches!(poll, Poll::Pending));
+
+        drop(first);
+
+        assert_eq!(drops.load(Ordering::Relaxed), 0);
+
+        // Replace the first waker.
+        let second = make_waker();
+
+        let poll = reactor
+            .poll_readiness(token, Direction::Read, &second)
+            .unwrap();
+
+        assert!(matches!(poll, Poll::Pending));
+
+        drop(second);
+
+        assert_eq!(drops.load(Ordering::Relaxed), 1);
+        assert_eq!(violations.load(Ordering::Relaxed), 0);
+
+        // Clear the second waker.
+        assert!(reactor.clear_waker(token, Direction::Read).unwrap());
+
+        assert_eq!(drops.load(Ordering::Relaxed), 2);
+        assert_eq!(wakes.load(Ordering::Relaxed), 0);
+        assert_eq!(violations.load(Ordering::Relaxed), 0);
+
+        // Register a third waker.
+        let third = make_waker();
+
+        let poll = reactor
+            .poll_readiness(token, Direction::Read, &third)
+            .unwrap();
+
+        assert!(matches!(poll, Poll::Pending));
+
+        drop(third);
+
+        // Trigger a real readiness notification.
+        peer.write_all(b"HELLO").unwrap();
+
+        let count = reactor.poll(&mut buffer, Some(Duration::ZERO)).unwrap();
+
+        assert_eq!(count, 1);
+
+        assert_eq!(wakes.load(Ordering::Relaxed), 1);
+        assert_eq!(drops.load(Ordering::Relaxed), 3);
+        assert_eq!(violations.load(Ordering::Relaxed), 0);
+
+        // Test the deregistration wake path independently.
+        let (socket2, _peer2) = UnixStream::pair().unwrap();
+
+        let token2 = reactor
+            .register(socket2.as_fd(), Interest::READABLE)
+            .unwrap();
+
+        let fourth = make_waker();
+
+        let poll = reactor
+            .poll_readiness(token2, Direction::Read, &fourth)
+            .unwrap();
+
+        assert!(matches!(poll, Poll::Pending));
+
+        drop(fourth);
+
+        reactor.deregister(socket2.as_fd(), token2).unwrap();
+
+        assert_eq!(wakes.load(Ordering::Relaxed), 2);
+        assert_eq!(drops.load(Ordering::Relaxed), 4);
+        assert_eq!(violations.load(Ordering::Relaxed), 0);
+
+        reactor.deregister(socket.as_fd(), token).unwrap();
     }
 }

@@ -137,7 +137,13 @@ mod tests {
 
     use static_assertions::assert_impl_all;
 
-    use crate::reactor::{event::Event, readiness::Readiness};
+    use crate::reactor::{
+        event::Event,
+        interest::Interest,
+        readiness::{Direction, Readiness, ReadinessSnapshot},
+        resource_entry::ResourceEntry,
+        token::Token,
+    };
 
     #[test]
     fn test_readiness_empty() {
@@ -506,5 +512,38 @@ mod tests {
                 .union(Readiness::ERROR)
                 .union(Readiness::HANGUP)
         );
+    }
+
+    #[test]
+    fn test_direction_readiness_mask() {
+        let read = Direction::Read.readiness_mask();
+        assert_eq!(
+            read,
+            Readiness::READABLE
+                .union(Readiness::ERROR)
+                .union(Readiness::HANGUP)
+        );
+
+        let write = Direction::Write.readiness_mask();
+        assert_eq!(
+            write,
+            Readiness::WRITABLE
+                .union(Readiness::ERROR)
+                .union(Readiness::HANGUP)
+        );
+    }
+
+    #[test]
+    fn test_readiness_snapshot_metadata() {
+        let token = Token::from_raw(42);
+        let direction = Direction::Read;
+        let readiness = Readiness::READABLE.union(Readiness::ERROR);
+        let generation = 10;
+        let snapshot = ReadinessSnapshot::new(token, direction, readiness, generation);
+
+        assert_eq!(snapshot.token(), token);
+        assert_eq!(snapshot.direction(), direction);
+        assert_eq!(snapshot.readiness(), readiness);
+        assert_eq!(snapshot.generation(), generation);
     }
 }
