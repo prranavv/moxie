@@ -2432,4 +2432,360 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn test_level_triggered_readiness_persists(){
+        let epoll = Epoll::new().unwrap();
+        let mut ev = EventBuffer::new(4).unwrap();
+
+        let (mut sock1,mut peer1) = UnixStream::pair().unwrap();
+        sock1.set_nonblocking(true).unwrap();
+
+        epoll.add(
+            sock1.as_fd(),
+            Interest::READABLE,
+            42,
+            TriggerMode::Level,
+        ).unwrap();
+
+        peer1.write_all(b"HELLO").unwrap();
+        
+        let result = epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
+        assert_eq!(result, 1);
+        assert_eq!(ev.len(), 1);
+
+        let event = ev.iter().next().unwrap();
+
+        assert_eq!(event.token(), 42);
+        assert!(event.is_readable());
+        assert!(!event.is_writable());
+        assert!(!event.is_error());
+        assert!(!event.is_hangup());
+
+        let mut buf = [0_u8; 2];
+        sock1.read_exact(&mut buf).unwrap();
+
+        assert_eq!(&buf, b"HE");
+
+        let result = epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
+
+        assert_eq!(result, 1);
+        assert_eq!(ev.len(), 1);
+
+        let event = ev.iter().next().unwrap();
+
+        assert_eq!(event.token(), 42);
+        assert!(event.is_readable());
+        assert!(!event.is_writable());
+        assert!(!event.is_error());
+        assert!(!event.is_hangup());
+    }
+
+    #[test]
+    fn test_level_triggered_readiness_after_draining(){
+        let epoll = Epoll::new().unwrap();
+        let mut ev = EventBuffer::new(4).unwrap();
+
+        let (mut sock1,mut peer1) = UnixStream::pair().unwrap();
+
+        sock1.set_nonblocking(true).unwrap();
+
+        epoll.add(
+            sock1.as_fd(),
+            Interest::READABLE,
+            42,
+            TriggerMode::Level,
+        ).unwrap();
+
+        peer1.write_all(b"HELLO").unwrap();
+        
+        let result = epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
+        assert_eq!(result, 1);
+        assert_eq!(ev.len(), 1);
+
+        let event = ev.iter().next().unwrap();
+
+        assert_eq!(event.token(), 42);
+        assert!(event.is_readable());
+        assert!(!event.is_writable());
+        assert!(!event.is_error());
+        assert!(!event.is_hangup());
+
+        let mut buf = [0_u8; 5];
+        sock1.read_exact(&mut buf).unwrap();
+
+        assert_eq!(&buf, b"HELLO");
+
+        let err = sock1.read_exact(&mut buf).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
+
+
+        let result = epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
+        assert_eq!(result, 0);
+        assert_eq!(ev.len(), 0);
+
+        peer1.write_all(b"WRITE").unwrap();
+        
+        let result = epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
+        assert_eq!(result, 1);
+        assert_eq!(ev.len(), 1);
+
+        let event = ev.iter().next().unwrap();
+
+        assert_eq!(event.token(), 42);
+        assert!(event.is_readable());
+        assert!(!event.is_writable());
+        assert!(!event.is_error());
+        assert!(!event.is_hangup());
+
+        let mut buf = [0_u8; 5];
+        sock1.read_exact(&mut buf).unwrap();
+
+        assert_eq!(&buf, b"WRITE");
+    }
+
+    #[test]
+    fn test_level_triggered_writable_persists(){
+        let epoll = Epoll::new().unwrap();
+        let mut ev = EventBuffer::new(4).unwrap();
+
+        let (sock1,_peer1) = UnixStream::pair().unwrap();
+
+        sock1.set_nonblocking(true).unwrap();
+        epoll.add(
+            sock1.as_fd(),
+            Interest::WRITABLE,
+            42,
+            TriggerMode::Level,
+        ).unwrap();
+
+        for _ in 0..5{
+            let result = epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
+            assert_eq!(result, 1);
+            assert_eq!(ev.len(), 1);
+
+            let event = ev.iter().next().unwrap();
+
+            assert_eq!(event.token(), 42);
+            assert!(!event.is_readable());
+            assert!(event.is_writable());
+            assert!(!event.is_error());
+            assert!(!event.is_hangup());
+        }
+    }
+
+    #[test]
+    fn test_edge_triggered_partial_read(){
+        let epoll = Epoll::new().unwrap();
+        let mut ev = EventBuffer::new(4).unwrap();
+
+        let (mut sock1,mut peer1) = UnixStream::pair().unwrap();
+        sock1.set_nonblocking(true).unwrap();
+
+        epoll.add(
+            sock1.as_fd(),
+            Interest::READABLE,
+            42,
+            TriggerMode::Edge,
+        ).unwrap();
+
+        peer1.write_all(b"HELLO").unwrap();
+        
+        let result = epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
+        assert_eq!(result, 1);
+        assert_eq!(ev.len(), 1);
+
+        let event = ev.iter().next().unwrap();
+
+        assert_eq!(event.token(), 42);
+        assert!(event.is_readable());
+        assert!(!event.is_writable());
+        assert!(!event.is_error());
+        assert!(!event.is_hangup());
+
+        let mut buf = [0_u8; 2];
+        sock1.read_exact(&mut buf).unwrap();
+
+        assert_eq!(&buf, b"HE");
+
+        let result = epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
+
+        assert_eq!(result, 0);
+        assert_eq!(ev.len(), 0);
+
+        let mut buf = [0_u8; 3];
+        sock1.read_exact(&mut buf).unwrap();
+
+        assert_eq!(&buf, b"LLO");
+
+        let err = sock1.read_exact(&mut buf).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
+    }
+
+    #[test]
+    fn test_edge_triggered_new_notification_after_draining(){
+        let epoll = Epoll::new().unwrap();
+        let mut ev = EventBuffer::new(4).unwrap();
+
+        let (mut sock1,mut peer1) = UnixStream::pair().unwrap();
+        sock1.set_nonblocking(true).unwrap();
+
+        epoll.add(
+            sock1.as_fd(),
+            Interest::READABLE,
+            42,
+            TriggerMode::Edge,
+        ).unwrap();
+
+        peer1.write_all(b"HELLO").unwrap();
+        
+        let result = epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
+        assert_eq!(result, 1);
+        assert_eq!(ev.len(), 1);
+
+        let event = ev.iter().next().unwrap();
+
+        assert_eq!(event.token(), 42);
+        assert!(event.is_readable());
+        assert!(!event.is_writable());
+        assert!(!event.is_error());
+        assert!(!event.is_hangup());
+
+        let mut buf = [0_u8; 5];
+        sock1.read_exact(&mut buf).unwrap();
+
+        assert_eq!(&buf, b"HELLO");
+        let err = sock1.read_exact(&mut buf).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
+
+        let result = epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
+
+        assert_eq!(result, 0);
+        assert_eq!(ev.len(), 0);
+
+        peer1.write_all(b"WORLD").unwrap();
+        
+        let result = epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
+        assert_eq!(result, 1);
+        assert_eq!(ev.len(), 1);
+
+        let event = ev.iter().next().unwrap();
+
+        assert_eq!(event.token(), 42);
+        assert!(event.is_readable());
+        assert!(!event.is_writable());
+        assert!(!event.is_error());
+        assert!(!event.is_hangup());
+
+        let mut buf = [0_u8; 5];
+        sock1.read_exact(&mut buf).unwrap();
+
+        assert_eq!(&buf, b"WORLD");
+        let err = sock1.read_exact(&mut buf).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
+
+        let result = epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
+
+        assert_eq!(result, 0);
+        assert_eq!(ev.len(), 0);
+    }
+
+    #[test]
+    fn test_edge_triggered_writable_notification(){
+        let epoll = Epoll::new().unwrap();
+        let mut ev = EventBuffer::new(4).unwrap();
+
+        let (sock1,_peer1) = UnixStream::pair().unwrap();
+
+        sock1.set_nonblocking(true).unwrap();
+        epoll.add(
+            sock1.as_fd(),
+            Interest::WRITABLE,
+            42,
+            TriggerMode::Edge,
+        ).unwrap();
+
+        let result = epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
+        assert_eq!(result, 1);
+        assert_eq!(ev.len(), 1);
+
+        let event = ev.iter().next().unwrap();
+
+        assert_eq!(event.token(), 42);
+        assert!(!event.is_readable());
+        assert!(event.is_writable());
+        assert!(!event.is_error());
+        assert!(!event.is_hangup());
+
+        for _ in 0..5{
+            let result = epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
+            assert_eq!(result, 0);
+            assert_eq!(ev.len(), 0);
+        }
+    }
+
+    #[test]
+    fn test_mixed_trigger_modes(){
+        let epoll = Epoll::new().unwrap();
+        let mut ev = EventBuffer::new(4).unwrap();
+
+        let (sock1,mut peer1) = UnixStream::pair().unwrap();
+        let (sock2,mut peer2) = UnixStream::pair().unwrap();
+
+        sock1.set_nonblocking(true).unwrap();
+        sock2.set_nonblocking(true).unwrap();
+
+        epoll.add(
+            sock1.as_fd(),
+            Interest::READABLE,
+            1,
+            TriggerMode::Level,
+        ).unwrap();
+
+        epoll.add(
+            sock2.as_fd(),
+            Interest::READABLE,
+            2,
+            TriggerMode::Edge,
+        ).unwrap();
+
+        peer1.write_all(b"HELLO").unwrap();
+        peer2.write_all(b"HELLO").unwrap();
+
+        let result = epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
+
+        assert_eq!(result, 2);
+        assert_eq!(ev.len(), 2);
+
+        let mut tokens = Vec::new();
+
+        for event in ev.iter() {
+            assert!(event.is_readable());
+            assert!(!event.is_writable());
+            assert!(!event.is_error());
+            assert!(!event.is_hangup());
+
+            tokens.push(event.token());
+        }
+
+        tokens.sort_unstable();
+
+        assert_eq!(tokens, vec![1, 2]);
+
+        for _ in 0..3{
+            let result = epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
+
+            assert_eq!(result, 1);
+            assert_eq!(ev.len(), 1);
+
+
+            for event in ev.iter() {
+                assert!(event.is_readable());
+                assert!(!event.is_writable());
+                assert!(!event.is_error());
+                assert!(!event.is_hangup());
+                assert_eq!(event.token(), 1);
+            }
+        }
+    }
 }

@@ -1019,4 +1019,21 @@ mod tests {
         assert!(entry.readiness().is_writable());
         assert!(entry.readiness().is_error());
     }
+
+    #[test]
+    fn test_resource_entry_trigger_mode(){
+        for mode in [TriggerMode::Level, TriggerMode::Edge] {
+            let mut  entry = ResourceEntry::new(Token::from_raw(11), 5, Interest::READABLE, mode);
+            assert_eq!(entry.mode(), mode);
+
+            entry.set_interest(Interest::WRITABLE);
+            assert_eq!(entry.mode(), mode);
+
+            entry.add_readiness(Readiness::READABLE);
+            assert_eq!(entry.mode(), mode);
+
+            entry.clear_readiness(Readiness::READABLE);
+            assert_eq!(entry.mode(), mode);
+        }
+    }
 }
