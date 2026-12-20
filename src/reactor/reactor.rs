@@ -3049,4 +3049,406 @@ mod tests {
 
         reactor.deregister(socket.as_fd(), token).unwrap();
     }
+
+    #[test]
+    fn test_reactor_reregister_preserves_trigger_mode() {
+        for mode in [TriggerMode::Level, TriggerMode::Edge] {
+            let reactor = Reactor::new().unwrap();
+            let mut ev = EventBuffer::new(4).unwrap();
+
+            let (sock1, _peer1) = UnixStream::pair().unwrap();
+            sock1.set_nonblocking(true).unwrap();
+
+            let token = reactor
+                .register(sock1.as_fd(), Interest::READABLE, mode)
+                .unwrap();
+
+            {
+                let registry = reactor.registry.lock().unwrap();
+                let entry = registry.get(token).unwrap();
+
+                assert_eq!(entry.mode(), mode);
+                assert_eq!(entry.interest(), Interest::READABLE);
+            }
+
+            // Modify interest without changing the triggering mode.
+            reactor
+                .reregister(sock1.as_fd(), Interest::WRITABLE, token)
+                .unwrap();
+
+            {
+                let registry = reactor.registry.lock().unwrap();
+                let entry = registry.get(token).unwrap();
+
+                assert_eq!(registry.len(), 1);
+                assert_eq!(entry.mode(), mode);
+                assert_eq!(entry.interest(), Interest::WRITABLE);
+                assert_eq!(entry.token(), token);
+                assert_eq!(entry.fd(), sock1.as_raw_fd());
+            }
+
+            let result = reactor
+                .poll(&mut ev, Some(Duration::ZERO))
+                .unwrap();
+
+            assert_eq!(result, 1);
+            assert_eq!(ev.len(), 1);
+
+            let event = ev.iter().next().unwrap();
+
+            assert_eq!(event.token(), token.as_raw());
+            assert!(!event.is_readable());
+            assert!(event.is_writable());
+            assert!(!event.is_error());
+            assert!(!event.is_hangup());
+
+            let expected = match mode {
+                TriggerMode::Level => 1,
+                TriggerMode::Edge => 0,
+            };
+
+            for _ in 0..3 {
+                let result = reactor
+                    .poll(&mut ev, Some(Duration::ZERO))
+                    .unwrap();
+
+                assert_eq!(result, expected);
+                assert_eq!(ev.len(), expected);
+
+                for event in ev.iter() {
+                    assert_eq!(event.token(), token.as_raw());
+                    assert!(!event.is_readable());
+                    assert!(event.is_writable());
+                    assert!(!event.is_error());
+                    assert!(!event.is_hangup());
+                }
+            }
+
+            reactor.deregister(sock1.as_fd(), token).unwrap();
+        }
+    }
+
+    #[test]
+    fn test_edge_triggered_cached_readiness_survives_partial_read() {
+        let reactor = Reactor::new().unwrap();
+        let mut ev = EventBuffer::new(4).unwrap();
+
+        let (mut sock1, mut peer1) = UnixStream::pair().unwrap();
+        sock1.set_nonblocking(true).unwrap();
+
+        let token = reactor
+            .register(
+                sock1.as_fd(),
+                Interest::READABLE,
+                TriggerMode::Edge,
+            )
+            .unwrap();
+
+        assert_eq!(
+            reactor.readiness(token).unwrap(),
+            Some(Readiness::EMPTY)
+        );
+
+        peer1.write_all(b"HELLO").unwrap();
+
+        let result = reactor
+            .poll(&mut ev, Some(Duration::ZERO))
+            .unwrap();
+
+        assert_eq!(result, 1);
+        assert_eq!(ev.len(), 1);
+
+        let waker = Waker::noop();
+
+        let poll = reactor
+            .poll_readiness(token, Direction::Read, waker)
+            .unwrap();
+
+        let snapshot = expect_snapshot(poll);
+
+        assert_eq!(snapshot.token(), token);
+        assert_eq!(snapshot.direction(), Direction::Read);
+        assert_eq!(snapshot.readiness(), Readiness::READABLE);
+        assert_eq!(snapshot.generation(), 1);
+
+        // Partially consume the available data.
+        let mut buf = [0_u8; 2];
+        sock1.read_exact(&mut buf).unwrap();
+
+        assert_eq!(&buf, b"HE");
+
+        // Edge-triggered epoll produces no additional notification.
+        let result = reactor
+            .poll(&mut ev, Some(Duration::ZERO))
+            .unwrap();
+
+        assert_eq!(result, 0);
+        assert!(ev.is_empty());
+
+        // Cached readiness must still be available.
+        assert_eq!(
+            reactor.readiness(token).unwrap(),
+            Some(Readiness::READABLE)
+        );
+
+        let poll = reactor
+            .poll_readiness(token, Direction::Read, waker)
+            .unwrap();
+
+        let snapshot2 = expect_snapshot(poll);
+
+        assert_eq!(snapshot2.token(), token);
+        assert_eq!(snapshot2.direction(), Direction::Read);
+        assert_eq!(snapshot2.readiness(), Readiness::READABLE);
+
+        // No new event means the generation remains unchanged.
+        assert_eq!(snapshot2.generation(), snapshot.generation());
+
+        // Consume the remaining data.
+        let mut buf = [0_u8; 3];
+        sock1.read_exact(&mut buf).unwrap();
+
+        assert_eq!(&buf, b"LLO");
+
+        // Cached readiness remains until explicitly cleared.
+        assert_eq!(
+            reactor.readiness(token).unwrap(),
+            Some(Readiness::READABLE)
+        );
+
+        reactor.deregister(sock1.as_fd(), token).unwrap();
+    }
+
+    #[test]
+    fn test_edge_triggered_clear_readiness_and_rewake() {
+        let reactor = Reactor::new().unwrap();
+        let mut ev = EventBuffer::new(4).unwrap();
+
+        let (mut sock1, mut peer1) = UnixStream::pair().unwrap();
+        sock1.set_nonblocking(true).unwrap();
+
+        let token = reactor
+            .register(
+                sock1.as_fd(),
+                Interest::READABLE,
+                TriggerMode::Edge,
+            )
+            .unwrap();
+
+        let (counter, waker) = new_counting_waker();
+
+        peer1.write_all(b"HELLO").unwrap();
+
+        let result = reactor
+            .poll(&mut ev, Some(Duration::ZERO))
+            .unwrap();
+
+        assert_eq!(result, 1);
+        assert_eq!(ev.len(), 1);
+
+        let poll = reactor
+            .poll_readiness(token, Direction::Read, &waker)
+            .unwrap();
+
+        let snapshot = expect_snapshot(poll);
+
+        assert_eq!(snapshot.token(), token);
+        assert_eq!(snapshot.direction(), Direction::Read);
+        assert_eq!(snapshot.readiness(), Readiness::READABLE);
+        assert_eq!(snapshot.generation(), 1);
+
+        assert_eq!(wake_count(&counter), 0);
+
+        // Drain the receive buffer.
+        let mut buf = [0_u8; 5];
+        sock1.read_exact(&mut buf).unwrap();
+
+        assert_eq!(&buf, b"HELLO");
+
+        // Confirm that the socket is no longer readable.
+        let err = sock1.read(&mut buf).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
+
+        // Clear the previously observed readiness.
+        assert!(
+            reactor.clear_readiness_if_current(snapshot).unwrap()
+        );
+
+        assert_eq!(
+            reactor.readiness(token).unwrap(),
+            Some(Readiness::EMPTY)
+        );
+
+        // Register the waker while waiting for new data.
+        let poll = reactor
+            .poll_readiness(token, Direction::Read, &waker)
+            .unwrap();
+
+        assert!(matches!(poll, Poll::Pending));
+
+        let result = reactor
+            .poll(&mut ev, Some(Duration::ZERO))
+            .unwrap();
+
+        assert_eq!(result, 0);
+        assert!(ev.is_empty());
+        assert_eq!(wake_count(&counter), 0);
+
+        // Generate a new readiness notification.
+        peer1.write_all(b"WORLD").unwrap();
+
+        let result = reactor
+            .poll(&mut ev, Some(Duration::ZERO))
+            .unwrap();
+
+        assert_eq!(result, 1);
+        assert_eq!(ev.len(), 1);
+        assert_eq!(wake_count(&counter), 1);
+
+        let poll = reactor
+            .poll_readiness(token, Direction::Read, &waker)
+            .unwrap();
+
+        let new_snapshot = expect_snapshot(poll);
+
+        assert_eq!(new_snapshot.token(), token);
+        assert_eq!(new_snapshot.direction(), Direction::Read);
+        assert_eq!(new_snapshot.readiness(), Readiness::READABLE);
+        assert_eq!(new_snapshot.generation(), 2);
+
+        sock1.read_exact(&mut buf).unwrap();
+        assert_eq!(&buf, b"WORLD");
+
+        // Verify that no registered waker remained after notification.
+        assert!(
+            !reactor.clear_waker(token, Direction::Read).unwrap()
+        );
+
+        reactor.deregister(sock1.as_fd(), token).unwrap();
+
+        assert_eq!(wake_count(&counter), 1);
+    }
+
+    #[test]
+    fn test_edge_triggered_stale_snapshot_preserves_readiness() {
+        let reactor = Reactor::new().unwrap();
+        let mut ev = EventBuffer::new(4).unwrap();
+
+        let (mut sock1, mut peer1) = UnixStream::pair().unwrap();
+        sock1.set_nonblocking(true).unwrap();
+
+        let token = reactor
+            .register(
+                sock1.as_fd(),
+                Interest::READABLE,
+                TriggerMode::Edge,
+            )
+            .unwrap();
+
+        let waker = Waker::noop();
+
+        peer1.write_all(b"HELLO").unwrap();
+
+        let result = reactor
+            .poll(&mut ev, Some(Duration::ZERO))
+            .unwrap();
+
+        assert_eq!(result, 1);
+        assert_eq!(ev.len(), 1);
+
+        let poll = reactor
+            .poll_readiness(token, Direction::Read, waker)
+            .unwrap();
+
+        let old_snapshot = expect_snapshot(poll);
+
+        assert_eq!(old_snapshot.token(), token);
+        assert_eq!(old_snapshot.direction(), Direction::Read);
+        assert_eq!(old_snapshot.readiness(), Readiness::READABLE);
+        assert_eq!(old_snapshot.generation(), 1);
+
+        // Drain the first batch of data.
+        let mut buf = [0_u8; 5];
+        sock1.read_exact(&mut buf).unwrap();
+
+        assert_eq!(&buf, b"HELLO");
+
+        let err = sock1.read(&mut buf).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
+
+        // Deliberately delay clearing the cached readiness.
+        assert_eq!(
+            reactor.readiness(token).unwrap(),
+            Some(Readiness::READABLE)
+        );
+
+        // A newer notification arrives before the old snapshot
+        // is used to clear readiness.
+        peer1.write_all(b"WORLD").unwrap();
+
+        let result = reactor
+            .poll(&mut ev, Some(Duration::ZERO))
+            .unwrap();
+
+        assert_eq!(result, 1);
+        assert_eq!(ev.len(), 1);
+
+        let poll = reactor
+            .poll_readiness(token, Direction::Read, waker)
+            .unwrap();
+
+        let new_snapshot = expect_snapshot(poll);
+
+        assert_eq!(new_snapshot.token(), token);
+        assert_eq!(new_snapshot.direction(), Direction::Read);
+        assert_eq!(new_snapshot.readiness(), Readiness::READABLE);
+        assert_eq!(new_snapshot.generation(), 2);
+
+        // The old snapshot must not clear the newer notification.
+        assert!(
+            !reactor.clear_readiness_if_current(old_snapshot).unwrap()
+        );
+
+        assert_eq!(
+            reactor.readiness(token).unwrap(),
+            Some(Readiness::READABLE)
+        );
+
+        // Verify that the current generation remains unchanged.
+        let poll = reactor
+            .poll_readiness(token, Direction::Read, waker)
+            .unwrap();
+
+        let snapshot = expect_snapshot(poll);
+
+        assert_eq!(snapshot.generation(), new_snapshot.generation());
+        assert_eq!(snapshot.readiness(), Readiness::READABLE);
+
+        // Drain the second batch of data.
+        sock1.read_exact(&mut buf).unwrap();
+
+        assert_eq!(&buf, b"WORLD");
+
+        let err = sock1.read(&mut buf).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
+
+        // The current snapshot can successfully clear readiness.
+        assert!(
+            reactor.clear_readiness_if_current(new_snapshot).unwrap()
+        );
+
+        assert_eq!(
+            reactor.readiness(token).unwrap(),
+            Some(Readiness::EMPTY)
+        );
+
+        let result = reactor
+            .poll(&mut ev, Some(Duration::ZERO))
+            .unwrap();
+
+        assert_eq!(result, 0);
+        assert!(ev.is_empty());
+
+        reactor.deregister(sock1.as_fd(), token).unwrap();
+    }
 }

@@ -2788,4 +2788,81 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn test_epoll_modify_trigger_mode(){
+        let epoll = Epoll::new().unwrap();
+        let mut ev = EventBuffer::new(4).unwrap();
+
+        let (sock1,mut peer1) = UnixStream::pair().unwrap();
+
+        epoll.add(
+            sock1.as_fd(),
+            Interest::READABLE,
+            1,
+            TriggerMode::Level,
+        ).unwrap();
+
+        peer1.write_all(b"HELLO").unwrap();
+
+        for _ in 0..3{
+            let result = epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
+            assert_eq!(result, 1);
+            assert_eq!(ev.len(), 1);
+
+            let event = ev.iter().next().unwrap();
+
+            assert_eq!(event.token(), 1);
+            assert!(event.is_readable());
+            assert!(!event.is_writable());
+            assert!(!event.is_error());
+            assert!(!event.is_hangup());
+        }
+
+        epoll.modify(
+            sock1.as_fd(),
+            Interest::READABLE,
+            1,
+            TriggerMode::Edge,
+        ).unwrap();
+
+        let result = epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
+        assert_eq!(result, 1);
+        assert_eq!(ev.len(), 1);
+
+        let event = ev.iter().next().unwrap();
+
+        assert_eq!(event.token(), 1);
+        assert!(event.is_readable());
+        assert!(!event.is_writable());
+        assert!(!event.is_error());
+        assert!(!event.is_hangup());
+
+        for _ in 0..3{
+            let result = epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
+            assert_eq!(result, 0);
+            assert_eq!(ev.len(), 0);
+        }
+
+        epoll.modify(
+            sock1.as_fd(),
+            Interest::READABLE,
+            1,
+            TriggerMode::Level,
+        ).unwrap();
+
+        for _ in 0..3{
+            let result = epoll.wait(&mut ev, Some(Duration::ZERO)).unwrap();
+            assert_eq!(result, 1);
+            assert_eq!(ev.len(), 1);
+
+            let event = ev.iter().next().unwrap();
+
+            assert_eq!(event.token(), 1);
+            assert!(event.is_readable());
+            assert!(!event.is_writable());
+            assert!(!event.is_error());
+            assert!(!event.is_hangup());
+        }
+    }
 }
